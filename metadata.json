@@ -1,0 +1,8 @@
+{
+  "name": "Apex Horizon 3D",
+  "description": "3D car racing game with custom performance upgrades, aesthetic car customization, dynamic weather and day-night cycles, online multiplayer, global leaderboards, achievements, and daily challenges.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
