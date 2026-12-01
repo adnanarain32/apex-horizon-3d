@@ -14,6 +14,7 @@ import {
   loginAccount,
   logoutAccount,
 } from './lib/gameClient.ts';
+import { P2PMultiplayerClient } from './lib/p2pMultiplayer.ts';
 import { CAR_SPECS, createDefaultGarages } from './shared/catalog.ts';
 import type {
   CarCustomization,
@@ -98,14 +99,31 @@ export default function App() {
   >([]);
   const [finishResult, setFinishResult] = useState<RaceFinishResponse | null>(null);
 
-  // Multiplayer WebSocket State
+  // Multiplayer WebSocket / P2P State
   const [wsConnected, setWsConnected] = useState(false);
   const [publicRooms, setPublicRooms] = useState<MultiplayerRoomInfo[]>([]);
   const [currentRoom, setCurrentRoom] = useState<MultiplayerRoomInfo | null>(null);
   const [mpError, setMpError] = useState<string | null>(null);
   const [isMultiplayerRace, setIsMultiplayerRace] = useState(false);
+  const [inviteRoomCode] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    return (new URLSearchParams(window.location.search).get('room') || '')
+      .trim()
+      .toUpperCase()
+      .slice(0, 6);
+  });
+  const [inviteBrokerIdx] = useState<number | undefined>(() => {
+    if (typeof window === 'undefined') return undefined;
+    const raw = new URLSearchParams(window.location.search).get('b');
+    if (raw === null) return undefined;
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+  });
 
   const wsRef = useRef<WebSocket | null>(null);
+  const p2pRef = useRef<P2PMultiplayerClient | null>(null);
+  const profileRef = useRef<UserProfile | null>(null);
+  profileRef.current = profile;
   const remoteTelemetryRef = useRef<Map<string, RemoteCarTelemetry>>(new Map());
   const audioRef = useRef<ProceduralAudio | null>(null);
   const touchInputRef = useRef<CarInputState>({
@@ -150,14 +168,54 @@ export default function App() {
     }
   }, [token]);
 
-  // Connect WebSocket once authenticated on a live Node backend
+  // Connect WebSocket (live Node backend) or P2P WebRTC (static GitHub Pages) once authenticated
   useEffect(() => {
-    if (!token || isStaticMode() || token.startsWith('local.')) {
+    if (!token) {
       wsRef.current?.close();
       wsRef.current = null;
+      p2pRef.current?.dispose();
+      p2pRef.current = null;
       setWsConnected(false);
       setCurrentRoom(null);
       return;
+    }
+
+    if (isStaticMode() || token.startsWith('local.')) {
+      wsRef.current?.close();
+      wsRef.current = null;
+      const p2p = new P2PMultiplayerClient({
+        onStatusChange: (ready) => setWsConnected(ready),
+        onRoomState: (room) => {
+          setCurrentRoom(room);
+          if (room) setMpError(null);
+        },
+        onRaceStart: (room) => {
+          setCurrentRoom(room);
+          setTrackId(room.trackId);
+          setMode(room.mode);
+          setWeatherPreset(room.weather);
+          setTimePreset(room.timePreset);
+          remoteTelemetryRef.current.clear();
+          setIsMultiplayerRace(true);
+          setActiveOverlay('none');
+          setFinishResult(null);
+          setRaceResetKey((k) => k + 1);
+          setScenePhase('playing');
+        },
+        onTelemetry: (tele) => {
+          remoteTelemetryRef.current.set(tele.id, tele);
+        },
+        onError: (message) => setMpError(message),
+        onLeftRoom: () => {
+          setCurrentRoom(null);
+          setIsMultiplayerRace(false);
+        },
+      });
+      p2pRef.current = p2p;
+      return () => {
+        p2p.dispose();
+        p2pRef.current = null;
+      };
     }
 
     let closedByEffect = false;
@@ -294,6 +352,10 @@ export default function App() {
   );
 
   const handleSendTelemetry = useCallback((telemetry: RemoteCarTelemetry) => {
+    if (p2pRef.current && profileRef.current) {
+      p2pRef.current.sendTelemetry(telemetry, profileRef.current);
+      return;
+    }
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'race:telemetry', telemetry }));
     }
@@ -316,6 +378,11 @@ export default function App() {
       ? previewOverride.custom
       : profile?.garages[activeCarId] ?? createDefaultGarages()['apex-gtr'] ?? GUEST_SHOWCASE_CUSTOM;
 
+  const multiplayerGridSlot =
+    currentRoom && profile
+      ? Math.max(0, currentRoom.players.findIndex((pl) => pl.id === profile.id))
+      : 0;
+
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#07090d]">
       {/* Persistent 3D WebGL Race & Showroom Canvas */}
@@ -328,6 +395,7 @@ export default function App() {
         activeCarId={activeCarId}
         customization={activeCustomization}
         isMultiplayer={isMultiplayerRace}
+        gridSlot={multiplayerGridSlot}
         muted={muted}
         cameraCycleTrigger={cameraCycleTrigger}
         respawnTrigger={respawnTrigger}
@@ -351,6 +419,9 @@ export default function App() {
             setToken(tok);
             setProfile(prof);
             setScenePhase('title');
+            if (inviteRoomCode) {
+              setActiveOverlay('multiplayer');
+            }
           }}
         />
       )}
@@ -406,11 +477,23 @@ export default function App() {
           profile={profile}
           wsConnected={wsConnected}
           staticMode={isStaticMode() || token.startsWith('local.')}
+          initialJoinCode={inviteRoomCode}
+          brokerIndex={p2pRef.current?.getBrokerIndex() ?? 0}
           publicRooms={publicRooms}
           currentRoom={currentRoom}
           errorMsg={mpError}
           onRefreshRooms={() => wsRef.current?.send(JSON.stringify({ type: 'room:list' }))}
-          onCreateRoom={(name) =>
+          onCreateRoom={(name) => {
+            if (p2pRef.current) {
+              void p2pRef.current.createRoom(profile, {
+                name,
+                trackId,
+                mode: mode === 'time-trial' ? 'circuit' : mode,
+                weather: weatherPreset,
+                timePreset,
+              });
+              return;
+            }
             wsRef.current?.send(
               JSON.stringify({
                 type: 'room:create',
@@ -421,15 +504,43 @@ export default function App() {
                 weather: weatherPreset,
                 timePreset,
               })
-            )
-          }
-          onJoinRoom={(code) => wsRef.current?.send(JSON.stringify({ type: 'room:join', code }))}
-          onLeaveRoom={() => wsRef.current?.send(JSON.stringify({ type: 'room:leave' }))}
-          onToggleReady={(ready) => wsRef.current?.send(JSON.stringify({ type: 'room:ready', ready }))}
-          onUpdateSettings={(patch) =>
-            wsRef.current?.send(JSON.stringify({ type: 'room:settings', ...patch }))
-          }
-          onStartOnlineRace={() => wsRef.current?.send(JSON.stringify({ type: 'room:start' }))}
+            );
+          }}
+          onJoinRoom={(code) => {
+            if (p2pRef.current) {
+              void p2pRef.current.joinRoom(code, profile, inviteBrokerIdx);
+              return;
+            }
+            wsRef.current?.send(JSON.stringify({ type: 'room:join', code }));
+          }}
+          onLeaveRoom={() => {
+            if (p2pRef.current) {
+              p2pRef.current.leaveRoom();
+              return;
+            }
+            wsRef.current?.send(JSON.stringify({ type: 'room:leave' }));
+          }}
+          onToggleReady={(ready) => {
+            if (p2pRef.current) {
+              p2pRef.current.toggleReady(ready, profile);
+              return;
+            }
+            wsRef.current?.send(JSON.stringify({ type: 'room:ready', ready }));
+          }}
+          onUpdateSettings={(patch) => {
+            if (p2pRef.current) {
+              p2pRef.current.updateSettings(patch);
+              return;
+            }
+            wsRef.current?.send(JSON.stringify({ type: 'room:settings', ...patch }));
+          }}
+          onStartOnlineRace={() => {
+            if (p2pRef.current) {
+              p2pRef.current.startRace();
+              return;
+            }
+            wsRef.current?.send(JSON.stringify({ type: 'room:start' }));
+          }}
           onClose={() => setActiveOverlay('none')}
         />
       )}
@@ -467,7 +578,11 @@ export default function App() {
           onRestartRace={() => startRace(isMultiplayerRace)}
           onExitToTitle={() => {
             if (isMultiplayerRace) {
-              wsRef.current?.send(JSON.stringify({ type: 'race:reset_lobby' }));
+              if (p2pRef.current) {
+                p2pRef.current.resetLobby();
+              } else {
+                wsRef.current?.send(JSON.stringify({ type: 'race:reset_lobby' }));
+              }
             }
             setIsMultiplayerRace(false);
             setScenePhase('title');

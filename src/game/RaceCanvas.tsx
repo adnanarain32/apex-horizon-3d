@@ -63,6 +63,7 @@ interface RaceCanvasProps {
   activeCarId: CarId;
   customization: CarCustomization;
   isMultiplayer: boolean;
+  gridSlot?: number;
   muted: boolean;
   cameraCycleTrigger: number;
   respawnTrigger: number;
@@ -294,7 +295,7 @@ export default function RaceCanvas(props: RaceCanvasProps) {
         carId: p.activeCarId,
         customization: p.customization,
         track: compiledTrack,
-        gridSlot: 0,
+        gridSlot: p.isMultiplayer ? (p.gridSlot ?? 0) : 0,
       });
 
       playerRig = buildCompositeCar(p.activeCarId, p.customization, {
@@ -799,7 +800,21 @@ export default function RaceCanvas(props: RaceCanvasProps) {
               driftAngleDeg: 0,
               nitroActive: false,
             });
-            const allRacers = [playerState, ...aiStates].sort((a, b) => {
+            const remoteFinishEntries = p.isMultiplayer
+              ? Array.from(p.remoteTelemetryRef.current.values()).map((tele) => ({
+                  name: tele.username,
+                  finished: tele.finished,
+                  finishTimeMs: tele.finishTimeMs,
+                  totalProgress: tele.progress,
+                  totalDriftScore: 0,
+                  isPlayer: false,
+                }))
+              : [];
+
+            const allRacers = [
+              ...(!p.isMultiplayer ? [playerState, ...aiStates] : [playerState]),
+              ...remoteFinishEntries,
+            ].sort((a, b) => {
               if (a.finished && b.finished) return a.finishTimeMs - b.finishTimeMs;
               if (a.finished) return -1;
               if (b.finished) return 1;
@@ -911,7 +926,17 @@ export default function RaceCanvas(props: RaceCanvasProps) {
         // Discrete HUD snapshot throttled to ~8Hz
         if (now - lastHudEmitTime > 120) {
           lastHudEmitTime = now;
-          const allRacers = [playerState, ...aiStates];
+          const remoteProgress = p.isMultiplayer
+            ? Array.from(p.remoteTelemetryRef.current.values()).map((tele) => ({
+                isPlayer: false,
+                totalProgress: tele.progress,
+              }))
+            : [];
+          const allRacers = [
+            playerState,
+            ...aiStates,
+            ...remoteProgress,
+          ];
           allRacers.sort((a, b) => b.totalProgress - a.totalProgress);
           const pos = allRacers.findIndex((r) => r.isPlayer) + 1;
 
@@ -927,7 +952,7 @@ export default function RaceCanvas(props: RaceCanvasProps) {
             lap: Math.max(1, Math.min(compiledTrack.def.defaultLaps, playerState.lap || 1)),
             totalLaps: compiledTrack.def.defaultLaps,
             position: pos,
-            totalRacers: allRacers.length + remoteRigs.size,
+            totalRacers: allRacers.length,
             raceTimeMs: raceElapsedMs,
             bestLapMs: playerState.bestLapMs,
             driftCombo: Math.round(playerState.driftComboScore),

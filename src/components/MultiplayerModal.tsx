@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Copy, Globe, Play, Plus, RefreshCw, Users, X } from 'lucide-react';
+import { Copy, Globe, Link2, Play, Plus, RefreshCw, Users, X } from 'lucide-react';
 import { CAR_SPECS, TRACK_LIST, TRACKS } from '../shared/catalog.ts';
 import type {
   MultiplayerRoomInfo,
@@ -14,6 +14,8 @@ interface MultiplayerModalProps {
   profile: UserProfile;
   wsConnected: boolean;
   staticMode?: boolean;
+  initialJoinCode?: string;
+  brokerIndex?: number;
   publicRooms: MultiplayerRoomInfo[];
   currentRoom: MultiplayerRoomInfo | null;
   errorMsg: string | null;
@@ -36,6 +38,8 @@ export default function MultiplayerModal({
   profile,
   wsConnected,
   staticMode = false,
+  initialJoinCode = '',
+  brokerIndex = 0,
   publicRooms,
   currentRoom,
   errorMsg,
@@ -49,16 +53,24 @@ export default function MultiplayerModal({
   onClose,
 }: MultiplayerModalProps) {
   const [roomName, setRoomName] = useState(`${profile.username}'s Grid`);
-  const [joinCode, setJoinCode] = useState('');
-  const [copied, setCopied] = useState(false);
+  const [joinCode, setJoinCode] = useState(initialJoinCode.toUpperCase());
+  const [copied, setCopied] = useState<'none' | 'code' | 'link'>('none');
 
   const meInRoom = currentRoom?.players.find((p) => p.id === profile.id);
   const isHost = Boolean(meInRoom?.isHost);
 
   function copyRoomCode(code: string) {
     navigator.clipboard?.writeText(code).catch(() => {});
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+    setCopied('code');
+    setTimeout(() => setCopied('none'), 1800);
+  }
+
+  function copyInviteLink(code: string) {
+    const bParam = staticMode && brokerIndex > 0 ? `&b=${brokerIndex}` : '';
+    const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(code)}${bParam}`;
+    navigator.clipboard?.writeText(inviteUrl).catch(() => {});
+    setCopied('link');
+    setTimeout(() => setCopied('none'), 1800);
   }
 
   return (
@@ -71,7 +83,9 @@ export default function MultiplayerModal({
               <h2 className="font-display text-xl font-bold text-white">Online Multiplayer</h2>
               <div className="text-xs text-slate-400">
                 {staticMode
-                  ? 'Static web host mode (solo & AI races enabled)'
+                  ? wsConnected
+                    ? 'P2P browser-to-browser online multiplayer ready'
+                    : 'Initializing P2P multiplayer...'
                   : wsConnected
                     ? 'Live server connected'
                     : 'Connecting to race server...'}
@@ -89,8 +103,8 @@ export default function MultiplayerModal({
         </div>
 
         {staticMode && (
-          <div className="mt-3 px-3.5 py-2.5 rounded-xl bg-amber-500/12 border border-amber-400/35 text-xs text-amber-200 leading-relaxed">
-            Real-time online rooms require a Node.js WebSocket server (server.ts). On GitHub Pages, all Solo Circuit races, AI rivals, Time Trials, Drift Sprint, Garage upgrades, Daily Challenges, and Leaderboards work offline in your browser!
+          <div className="mt-3 px-3.5 py-2.5 rounded-xl bg-cyan-500/10 border border-cyan-400/30 text-xs text-cyan-200 leading-relaxed">
+            Free Online Multiplayer is active! Click <strong>Create Room</strong> and share the 6-character code or Invite Link with friends on any phone or PC (keep the host browser tab open).
           </div>
         )}
 
@@ -168,7 +182,11 @@ export default function MultiplayerModal({
                   </button>
                 </div>
 
-                {publicRooms.length === 0 ? (
+                {staticMode ? (
+                  <div className="p-5 rounded-xl bg-[#070a10] border border-white/10 text-center text-xs text-slate-400">
+                    Direct P2P mode uses room codes and invite links. Click <strong className="text-slate-200">Create Room</strong> above and send the code or invite link to your friends!
+                  </div>
+                ) : publicRooms.length === 0 ? (
                   <div className="p-6 rounded-xl bg-[#070a10] border border-white/10 text-center text-xs text-slate-400">
                     No open lobbies yet. Create a room and share the code with friends.
                   </div>
@@ -207,7 +225,7 @@ export default function MultiplayerModal({
                   <div className="text-xs text-slate-400">Room Lobby</div>
                   <div className="font-display text-lg font-bold text-white">{currentRoom.name}</div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <div className="px-3 py-1.5 rounded-lg bg-[#0f1624] border border-white/12 font-mono-num text-sm font-bold text-amber-400">
                     {currentRoom.code}
                   </div>
@@ -217,7 +235,15 @@ export default function MultiplayerModal({
                     className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium text-white flex items-center gap-1 cursor-pointer"
                   >
                     <Copy className="w-3.5 h-3.5" />
-                    {copied ? 'Copied' : 'Copy'}
+                    {copied === 'code' ? 'Copied Code' : 'Copy Code'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => copyInviteLink(currentRoom.code)}
+                    className="px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/35 text-xs font-medium text-cyan-200 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    {copied === 'link' ? 'Copied Link!' : 'Invite Link'}
                   </button>
                 </div>
               </div>
