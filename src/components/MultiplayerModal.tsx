@@ -1,7 +1,8 @@
-import { useState } from 'react';
-import { Copy, Globe, Link2, Play, Plus, RefreshCw, Users, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Copy, Globe, Link2, MessageSquare, Play, Plus, RefreshCw, Send, Users, X } from 'lucide-react';
 import { CAR_SPECS, TRACK_LIST, TRACKS } from '../shared/catalog.ts';
 import type {
+  ChatMessage,
   MultiplayerRoomInfo,
   RaceMode,
   TimePreset,
@@ -18,6 +19,7 @@ interface MultiplayerModalProps {
   brokerIndex?: number;
   publicRooms: MultiplayerRoomInfo[];
   currentRoom: MultiplayerRoomInfo | null;
+  chatMessages: ChatMessage[];
   errorMsg: string | null;
   onRefreshRooms: () => void;
   onCreateRoom: (name: string) => void;
@@ -30,6 +32,7 @@ interface MultiplayerModalProps {
     weather?: WeatherPreset;
     timePreset?: TimePreset;
   }) => void;
+  onSendChat: (text: string) => void;
   onStartOnlineRace: () => void;
   onClose: () => void;
 }
@@ -42,6 +45,7 @@ export default function MultiplayerModal({
   brokerIndex = 0,
   publicRooms,
   currentRoom,
+  chatMessages,
   errorMsg,
   onRefreshRooms,
   onCreateRoom,
@@ -49,12 +53,21 @@ export default function MultiplayerModal({
   onLeaveRoom,
   onToggleReady,
   onUpdateSettings,
+  onSendChat,
   onStartOnlineRace,
   onClose,
 }: MultiplayerModalProps) {
   const [roomName, setRoomName] = useState(`${profile.username}'s Grid`);
   const [joinCode, setJoinCode] = useState(initialJoinCode.toUpperCase());
+  const [chatInput, setChatInput] = useState('');
   const [copied, setCopied] = useState<'none' | 'code' | 'link'>('none');
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (chatScrollRef.current) {
+      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
+    }
+  }, [chatMessages.length]);
 
   const meInRoom = currentRoom?.players.find((p) => p.id === profile.id);
   const isHost = Boolean(meInRoom?.isHost);
@@ -274,6 +287,8 @@ export default function MultiplayerModal({
                     className="w-full bg-[#070a10] border border-white/12 rounded-lg px-2.5 py-2 text-xs text-white disabled:opacity-70"
                   >
                     <option value="circuit">Circuit Race</option>
+                    <option value="traffic-one-way">One-Way Traffic</option>
+                    <option value="traffic-two-way">Two-Way Traffic</option>
                     <option value="drift">Drift Sprint</option>
                   </select>
                 </div>
@@ -330,6 +345,67 @@ export default function MultiplayerModal({
                     </span>
                   </div>
                 ))}
+              </div>
+
+              {/* Lobby Chat */}
+              <div className="p-3 rounded-xl bg-[#070a10] border border-white/10 space-y-2.5">
+                <div className="text-xs font-semibold text-slate-300 flex items-center gap-1.5">
+                  <MessageSquare className="w-3.5 h-3.5 text-amber-400" />
+                  Paddock Chat
+                </div>
+                <div
+                  ref={chatScrollRef}
+                  className="max-h-32 min-h-[56px] overflow-y-auto custom-scroll space-y-1.5 pr-1 text-xs"
+                >
+                  {chatMessages.length === 0 ? (
+                    <div className="text-slate-500 text-[11px] py-2">
+                      Say hi to your friends or coordinate your next race...
+                    </div>
+                  ) : (
+                    chatMessages.map((msg) => (
+                      <div key={msg.id} className="leading-snug break-words">
+                        <span
+                          className={
+                            msg.senderId === profile.id
+                              ? 'font-semibold text-amber-400 mr-1.5'
+                              : 'font-semibold text-cyan-300 mr-1.5'
+                          }
+                        >
+                          {msg.username}:
+                        </span>
+                        <span className="text-slate-200">{msg.text}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const trimmed = chatInput.trim();
+                    if (!trimmed) return;
+                    onSendChat(trimmed);
+                    setChatInput('');
+                  }}
+                  className="flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    maxLength={140}
+                    value={chatInput}
+                    onChange={(e) => setChatInput(e.target.value)}
+                    placeholder="Type a message..."
+                    aria-label="Lobby chat message"
+                    className="flex-1 px-3 py-1.5 rounded-lg bg-[#0f1624] border border-white/12 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!chatInput.trim()}
+                    className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:opacity-45 text-slate-950 font-semibold text-xs flex items-center gap-1 cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    Send
+                  </button>
+                </form>
               </div>
 
               <div className="flex items-center gap-3 pt-2">

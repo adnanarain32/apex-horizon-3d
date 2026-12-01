@@ -536,3 +536,115 @@ export function applyCarCustomizationToRig(
     });
   });
 }
+
+export function buildTrafficVehicle(
+  kind: 'sedan' | 'suv' | 'van',
+  colorHex: string,
+  nightFactor = 0.5
+): THREE.Group {
+  const root = new THREE.Group();
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: colorHex,
+    roughness: 0.35,
+    metalness: 0.45,
+  });
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: '#0f172a',
+    roughness: 0.15,
+    metalness: 0.8,
+  });
+  const tireMat = new THREE.MeshStandardMaterial({ color: '#111827', roughness: 0.85 });
+  const headMat = new THREE.MeshStandardMaterial({
+    color: '#fefce8',
+    emissive: '#fef3c7',
+    emissiveIntensity: nightFactor > 0.25 ? 3.2 : 1.5,
+  });
+  const tailMat = new THREE.MeshStandardMaterial({
+    color: '#ef4444',
+    emissive: '#dc2626',
+    emissiveIntensity: 2.2,
+  });
+
+  const bodyW = kind === 'van' ? 2.05 : kind === 'suv' ? 1.95 : 1.84;
+  const bodyL = kind === 'van' ? 4.9 : kind === 'suv' ? 4.5 : 4.35;
+  const lowerH = kind === 'van' ? 1.45 : kind === 'suv' ? 0.78 : 0.62;
+  const lowerGeo = new THREE.BoxGeometry(bodyW, lowerH, bodyL);
+  const lower = new THREE.Mesh(lowerGeo, bodyMat);
+  lower.position.y = 0.36 + lowerH * 0.5;
+  root.add(lower);
+
+  if (kind !== 'van') {
+    const cabinW = bodyW * 0.84;
+    const cabinH = kind === 'suv' ? 0.64 : 0.52;
+    const cabinL = kind === 'suv' ? 2.65 : 2.1;
+    const cabin = new THREE.Mesh(new THREE.BoxGeometry(cabinW, cabinH, cabinL), glassMat);
+    cabin.position.set(0, 0.36 + lowerH + cabinH * 0.48, kind === 'suv' ? 0.2 : 0.18);
+    root.add(cabin);
+  } else {
+    const windshield = new THREE.Mesh(new THREE.BoxGeometry(bodyW * 0.86, 0.56, 0.14), glassMat);
+    windshield.position.set(0, 1.38, -bodyL * 0.5 + 0.05);
+    root.add(windshield);
+  }
+
+  // Headlights (-Z) & Taillights (+Z)
+  const lightGeo = new THREE.BoxGeometry(0.36, 0.16, 0.08);
+  for (const sx of [-1, 1]) {
+    const hl = new THREE.Mesh(lightGeo, headMat);
+    hl.position.set(sx * (bodyW * 0.34), 0.68, -bodyL * 0.5 - 0.01);
+    root.add(hl);
+
+    const tl = new THREE.Mesh(lightGeo, tailMat);
+    tl.position.set(sx * (bodyW * 0.34), 0.72, bodyL * 0.5 + 0.01);
+    root.add(tl);
+  }
+
+  // Wheels
+  const wheelGeo = new THREE.CylinderGeometry(0.35, 0.35, 0.24, 12);
+  wheelGeo.rotateZ(Math.PI / 2);
+  const wx = bodyW * 0.48;
+  const wz = bodyL * 0.31;
+  for (const [x, z] of [
+    [-wx, -wz],
+    [wx, -wz],
+    [-wx, wz],
+    [wx, wz],
+  ]) {
+    const w = new THREE.Mesh(wheelGeo, tireMat);
+    w.position.set(x, 0.35, z);
+    root.add(w);
+  }
+
+  return root;
+}
+
+export function createNameplateSprite(username: string): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = 'rgba(9, 13, 22, 0.86)';
+  ctx.strokeStyle = 'rgba(34, 211, 238, 0.85)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(10, 10, 236, 44, 14);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 24px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const label = username.length > 14 ? `${username.slice(0, 13)}…` : username;
+  ctx.fillText(label, 128, 33);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: true });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(1.75, 0.44, 1);
+  sprite.position.set(0, 1.82, 0);
+  return sprite;
+}
+
+

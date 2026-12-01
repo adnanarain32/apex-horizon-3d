@@ -151,8 +151,10 @@ export default function TitleShowcaseHUD({
                   className="w-full bg-[#0f1624] border border-white/12 rounded-xl px-3 py-2 text-xs font-medium text-white focus:outline-none focus:border-amber-400"
                 >
                   <option value="circuit">Circuit Race (AI)</option>
-                  <option value="time-trial">Time Trial</option>
+                  <option value="traffic-one-way">One-Way Traffic</option>
+                  <option value="traffic-two-way">Two-Way Traffic</option>
                   <option value="drift">Drift Sprint</option>
+                  <option value="time-trial">Time Trial</option>
                 </select>
               </div>
 
@@ -237,7 +239,7 @@ export default function TitleShowcaseHUD({
             </div>
 
             <div className="text-[11px] text-slate-400 hidden md:block">
-              Drag scene to inspect · WASD / Arrows Drive · Space Drift · Shift Nitro · C Camera · Esc Pause
+              Drag scene to inspect · WASD / Arrows Drive · Space Drift · Shift Nitro · H Horn · C Camera · Esc Pause
             </div>
           </div>
         </div>

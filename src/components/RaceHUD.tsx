@@ -5,25 +5,37 @@ import {
   ChevronRight,
   CloudRain,
   Gamepad2,
+  Megaphone,
+  MessageSquare,
   Moon,
   Pause,
   Play,
   RotateCcw,
+  Send,
   Sun,
   Trophy,
   Volume2,
   VolumeX,
+  X,
+  Zap,
 } from 'lucide-react';
 import { TRACKS } from '../shared/catalog.ts';
-import type { RaceFinishResponse, RaceMode, TrackId } from '../shared/types.ts';
+import type { ChatMessage, RaceFinishResponse, RaceMode, TrackId } from '../shared/types.ts';
 import type { CarInputState } from '../game/physics.ts';
 import type { DiscreteHudSnapshot, RaceHudRefs } from '../game/RaceCanvas.tsx';
 import { compileTrack } from '../game/trackMath.ts';
+import { isTrafficMode } from '../game/traffic.ts';
 
 interface RaceHUDProps {
   scenePhase: 'playing' | 'paused' | 'gameover';
   trackId: TrackId;
   mode: RaceMode;
+  isMultiplayer?: boolean;
+  currentUserId?: string;
+  chatMessages?: ChatMessage[];
+  chatOpen?: boolean;
+  onChatOpenChange?: (open: boolean) => void;
+  onSendChat?: (text: string) => void;
   muted: boolean;
   showTouchControls: boolean;
   hudRefs: React.MutableRefObject<RaceHudRefs>;
@@ -35,6 +47,7 @@ interface RaceHUDProps {
   onToggleTouchControls: () => void;
   onCycleCamera: () => void;
   onRespawn: () => void;
+  onHonk?: () => void;
   onPauseToggle: () => void;
   onRestartRace: () => void;
   onExitToTitle: () => void;
@@ -53,6 +66,12 @@ export default function RaceHUD({
   scenePhase,
   trackId,
   mode,
+  isMultiplayer = false,
+  currentUserId = '',
+  chatMessages = [],
+  chatOpen = false,
+  onChatOpenChange,
+  onSendChat,
   muted,
   showTouchControls,
   hudRefs,
@@ -64,6 +83,7 @@ export default function RaceHUD({
   onToggleTouchControls,
   onCycleCamera,
   onRespawn,
+  onHonk,
   onPauseToggle,
   onRestartRace,
   onExitToTitle,
@@ -131,6 +151,60 @@ export default function RaceHUD({
       resetAllTouch();
     }
   }, [scenePhase, showTouchControls]);
+
+  const [chatText, setChatText] = useState('');
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const prevMsgLenRef = useRef(chatMessages.length);
+  const chatInputRef = useRef<HTMLInputElement | null>(null);
+  const chatFeedRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (chatOpen) {
+      setUnreadCount(0);
+      chatInputRef.current?.focus();
+    }
+  }, [chatOpen]);
+
+  useEffect(() => {
+    setNowTick(Date.now());
+    if (chatMessages.length > prevMsgLenRef.current && !chatOpen) {
+      setUnreadCount((c) => Math.min(9, c + (chatMessages.length - prevMsgLenRef.current)));
+    }
+    prevMsgLenRef.current = chatMessages.length;
+    if (chatFeedRef.current) {
+      chatFeedRef.current.scrollTop = chatFeedRef.current.scrollHeight;
+    }
+  }, [chatMessages.length, chatOpen]);
+
+  useEffect(() => {
+    if (scenePhase !== 'playing') return;
+    const id = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [scenePhase]);
+
+  // Press T to open in-race chat, Escape to close chat cleanly
+  useEffect(() => {
+    if (!isMultiplayer || scenePhase !== 'playing') return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
+      if (chatOpen) {
+        if (e.code === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          onChatOpenChange?.(false);
+        }
+        return;
+      }
+      if (!inInput && e.code === 'KeyT' && !e.repeat) {
+        e.preventDefault();
+        onChatOpenChange?.(true);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [isMultiplayer, scenePhase, chatOpen, onChatOpenChange]);
 
   useEffect(() => {
     window.addEventListener('blur', resetAllTouch);
@@ -239,6 +313,29 @@ export default function RaceHUD({
 
       {/* Top-Right Compact Utility Controls */}
       <div className="absolute top-3 right-3 sm:top-4 sm:right-4 flex items-center gap-1.5 sm:gap-2 pointer-events-auto">
+        {isMultiplayer && scenePhase === 'playing' && (
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={chatOpen ? 'Close race chat' : 'Open race chat'}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onChatOpenChange?.(!chatOpen);
+            }}
+            className={`relative w-8 h-8 sm:w-10 sm:h-10 rounded-xl border flex items-center justify-center transition-colors cursor-pointer ${
+              chatOpen
+                ? 'bg-[#090d16]/95 border-cyan-400 text-cyan-300'
+                : 'bg-[#090d16]/85 border-white/12 text-slate-200 hover:text-white hover:border-cyan-400/50'
+            }`}
+          >
+            <MessageSquare className="w-4 h-4" />
+            {unreadCount > 0 && !chatOpen && (
+              <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-slate-950 font-bold text-[10px] flex items-center justify-center">
+                {unreadCount}
+              </span>
+            )}
+          </button>
+        )}
         <button
           type="button"
           tabIndex={-1}
@@ -282,6 +379,18 @@ export default function RaceHUD({
         <button
           type="button"
           tabIndex={-1}
+          aria-label="Honk horn"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onHonk?.();
+          }}
+          className="w-8 h-8 sm:w-10 sm:h-10 rounded-xl bg-[#090d16]/85 border border-white/12 text-slate-200 hover:text-white hover:border-amber-400/50 flex items-center justify-center transition-colors cursor-pointer"
+        >
+          <Megaphone className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          tabIndex={-1}
           aria-label="Reset car to track"
           onClick={(e) => {
             e.currentTarget.blur();
@@ -314,15 +423,170 @@ export default function RaceHUD({
         </div>
       )}
 
-      {/* Drift Score Combo Indicator */}
-      {scenePhase === 'playing' && (snapshot.driftCombo > 15 || mode === 'drift') && (
-        <div className="absolute top-20 left-4 bg-[#090d16]/80 border border-cyan-400/30 rounded-xl px-3.5 py-2">
-          <div className="text-[11px] text-cyan-300 font-medium">
-            {snapshot.driftCombo > 15 ? 'ACTIVE DRIFT' : 'DRIFT SCORE'}
+      {/* Drift / Traffic Near-Miss / Slipstream / Boost Pad Indicators */}
+      {scenePhase === 'playing' &&
+        (snapshot.driftCombo > 15 ||
+          mode === 'drift' ||
+          isTrafficMode(mode) ||
+          snapshot.slipstreamPct >= 15 ||
+          (snapshot.boostPadBurstAt > 0 && performance.now() - snapshot.boostPadBurstAt < 1500)) && (
+          <div className="absolute top-16 sm:top-20 left-3 sm:left-4 flex flex-wrap items-center gap-2">
+            {(snapshot.driftCombo > 15 || mode === 'drift') && (
+              <div className="bg-[#090d16]/80 border border-cyan-400/30 rounded-xl px-3 py-1.5 sm:px-3.5 sm:py-2">
+                <div className="text-[10px] sm:text-[11px] text-cyan-300 font-medium">
+                  {snapshot.driftCombo > 15 ? 'ACTIVE DRIFT' : 'DRIFT SCORE'}
+                </div>
+                <div className="font-mono-num text-lg sm:text-xl font-bold text-white">
+                  {snapshot.driftCombo > 15 ? `+${snapshot.driftCombo}` : snapshot.totalDriftScore}
+                </div>
+              </div>
+            )}
+            {isTrafficMode(mode) && (
+              <div
+                className={`bg-[#090d16]/80 rounded-xl px-3 py-1.5 sm:px-3.5 sm:py-2 border transition-colors ${
+                  snapshot.nearMissBurstAt > 0 && performance.now() - snapshot.nearMissBurstAt < 1800
+                    ? 'border-amber-400/70 text-amber-300'
+                    : 'border-white/12 text-slate-200'
+                }`}
+              >
+                <div className="text-[10px] sm:text-[11px] text-amber-300 font-medium">
+                  {mode === 'traffic-two-way' ? '2-WAY TRAFFIC' : '1-WAY TRAFFIC'}
+                </div>
+                <div className="font-mono-num text-sm sm:text-base font-bold">
+                  Near Miss: {snapshot.nearMissCount}
+                </div>
+              </div>
+            )}
+            {snapshot.slipstreamPct >= 15 && (
+              <div className="bg-[#090d16]/85 border border-sky-400/50 rounded-xl px-3 py-1.5 text-sky-300 flex items-center gap-1.5">
+                <Zap className="w-3.5 h-3.5 text-sky-400" />
+                <span className="font-display text-xs font-bold tracking-wide">
+                  SLIPSTREAM {snapshot.slipstreamPct}%
+                </span>
+              </div>
+            )}
+            {snapshot.boostPadBurstAt > 0 && performance.now() - snapshot.boostPadBurstAt < 1400 && (
+              <div className="bg-[#090d16]/90 border border-cyan-400 rounded-xl px-3 py-1.5 text-cyan-300 flex items-center gap-1.5">
+                <Zap className="w-3.5 h-3.5 text-amber-400" />
+                <span className="font-display text-xs font-bold tracking-wide">BOOST PAD!</span>
+              </div>
+            )}
           </div>
-          <div className="font-mono-num text-xl font-bold text-white">
-            {snapshot.driftCombo > 15 ? `+${snapshot.driftCombo}` : snapshot.totalDriftScore}
-          </div>
+        )}
+
+      {/* Live In-Race Multiplayer Chat Panel & Recent Feed */}
+      {isMultiplayer && scenePhase === 'playing' && (
+        <div className="absolute top-14 sm:top-16 right-3 sm:right-4 w-64 sm:w-80 flex flex-col items-end gap-1.5">
+          {chatOpen ? (
+            <div className="w-full bg-[#090d16]/92 border border-white/15 rounded-xl p-2.5 shadow-2xl pointer-events-auto">
+              <div className="flex items-center justify-between pb-1.5 mb-1.5 border-b border-white/10 text-[11px] text-slate-300 font-semibold">
+                <span>Race Chat (T / Esc)</span>
+                <button
+                  type="button"
+                  aria-label="Collapse race chat"
+                  onClick={() => onChatOpenChange?.(false)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div
+                ref={chatFeedRef}
+                className="max-h-32 min-h-[40px] overflow-y-auto custom-scroll space-y-1 text-xs mb-2 pr-1"
+              >
+                {chatMessages.length === 0 ? (
+                  <div className="text-[11px] text-slate-500">No messages yet.</div>
+                ) : (
+                  chatMessages.slice(-20).map((msg) => (
+                    <div key={msg.id} className="leading-snug break-words">
+                      <span
+                        className={
+                          msg.senderId === currentUserId
+                            ? 'font-semibold text-amber-400 mr-1'
+                            : 'font-semibold text-cyan-300 mr-1'
+                        }
+                      >
+                        {msg.username}:
+                      </span>
+                      <span className="text-slate-100">{msg.text}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1 mb-2">
+                {['Nice pass!', 'Watch out!', 'Traffic!!', 'GG!'].map((phrase) => (
+                  <button
+                    key={phrase}
+                    type="button"
+                    onClick={() => {
+                      onSendChat?.(phrase);
+                      onChatOpenChange?.(false);
+                    }}
+                    className="px-2 py-0.5 rounded-md bg-white/8 hover:bg-cyan-500/20 border border-white/10 text-[10px] font-medium text-slate-200 hover:text-cyan-200 cursor-pointer"
+                  >
+                    {phrase}
+                  </button>
+                ))}
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const trimmed = chatText.trim();
+                  if (trimmed) {
+                    onSendChat?.(trimmed);
+                    setChatText('');
+                  }
+                  onChatOpenChange?.(false);
+                }}
+                className="flex items-center gap-1.5"
+              >
+                <input
+                  ref={chatInputRef}
+                  autoFocus
+                  type="text"
+                  maxLength={140}
+                  value={chatText}
+                  onChange={(e) => setChatText(e.target.value)}
+                  placeholder="Say something..."
+                  aria-label="In-race chat message"
+                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#0f1624] border border-white/15 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400"
+                />
+                <button
+                  type="submit"
+                  aria-label="Send race chat"
+                  className="px-2.5 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs flex items-center gap-1 cursor-pointer"
+                >
+                  <Send className="w-3 h-3" />
+                </button>
+              </form>
+            </div>
+          ) : (
+            (() => {
+              const recent = chatMessages.filter((m) => nowTick - m.timestamp < 7000).slice(-3);
+              if (recent.length === 0) return null;
+              return (
+                <div className="w-full space-y-1 pointer-events-none">
+                  {recent.map((msg) => (
+                    <div
+                      key={msg.id}
+                      className="bg-[#090d16]/80 border border-white/10 rounded-lg px-2.5 py-1 text-[11px] leading-snug break-words"
+                    >
+                      <span
+                        className={
+                          msg.senderId === currentUserId
+                            ? 'font-semibold text-amber-400 mr-1'
+                            : 'font-semibold text-cyan-300 mr-1'
+                        }
+                      >
+                        {msg.username}:
+                      </span>
+                      <span className="text-slate-100">{msg.text}</span>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()
+          )}
         </div>
       )}
 

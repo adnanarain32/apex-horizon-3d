@@ -1,6 +1,11 @@
 export type CarId = 'apex-gtr' | 'valkyrie-rs' | 'titan-v8' | 'spectre-ev';
-export type TrackId = 'neo-harbor' | 'redrock-canyon' | 'alpine-frost';
-export type RaceMode = 'circuit' | 'time-trial' | 'drift';
+export type TrackId = 'neo-harbor' | 'redrock-canyon' | 'alpine-frost' | 'neon-skyline';
+export type RaceMode =
+  | 'circuit'
+  | 'time-trial'
+  | 'drift'
+  | 'traffic-one-way'
+  | 'traffic-two-way';
 export type WeatherPreset = 'clear' | 'overcast' | 'rain' | 'storm' | 'dynamic';
 export type ActiveWeather = 'clear' | 'overcast' | 'rain' | 'storm';
 export type TimePreset = 'dawn' | 'noon' | 'sunset' | 'midnight' | 'dynamic';
@@ -67,7 +72,7 @@ export interface TrackDefinition {
   defaultLaps: number;
   lengthLabel: string;
   difficulty: 'Technical' | 'High-Speed' | 'Extreme';
-  theme: 'harbor' | 'canyon' | 'alpine';
+  theme: 'harbor' | 'canyon' | 'alpine' | 'neon';
   defaultWeather: WeatherPreset;
   defaultTime: TimePreset;
   controlPoints: TrackControlPoint[];
@@ -181,4 +186,13 @@ export interface RemoteCarTelemetry {
   progress: number;
   finished: boolean;
   finishTimeMs: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  senderId: string;
+  username: string;
+  text: string;
+  timestamp: number;
+  system?: boolean;
 }

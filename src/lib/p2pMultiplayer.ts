@@ -1,6 +1,7 @@
 import { MqttWsClient } from './mqttWs.ts';
 import type {
   CarId,
+  ChatMessage,
   MultiplayerPlayerInfo,
   MultiplayerRoomInfo,
   RaceMode,
@@ -37,6 +38,7 @@ function roomTopics(code: string) {
     toHost: `${TOPIC_ROOT}/${code}/h`,
     fromHost: `${TOPIC_ROOT}/${code}/b`,
     tele: `${TOPIC_ROOT}/${code}/t`,
+    chat: `${TOPIC_ROOT}/${code}/c`,
   };
 }
 
@@ -45,6 +47,7 @@ export interface P2PHandlers {
   onRoomState: (room: MultiplayerRoomInfo | null) => void;
   onRaceStart: (room: MultiplayerRoomInfo) => void;
   onTelemetry: (telemetry: RemoteCarTelemetry) => void;
+  onChatMessage: (message: ChatMessage) => void;
   onError: (message: string | null) => void;
   onLeftRoom: () => void;
 }
@@ -173,7 +176,7 @@ export class P2PMultiplayerClient {
           return;
         }
 
-        await client.subscribe([topics.toHost, topics.tele]);
+        await client.subscribe([topics.toHost, topics.tele, topics.chat]);
 
         if (myOp !== this.opSeq || this.isDisposed) {
           client.close(true);
@@ -226,7 +229,7 @@ export class P2PMultiplayerClient {
   private handleHostMessage(
     topic: string,
     rawPayload: string,
-    topics: { toHost: string; fromHost: string; tele: string }
+    topics: { toHost: string; fromHost: string; tele: string; chat: string }
   ) {
     if (!this.hostRoom) return;
     let msg: Record<string, unknown>;
@@ -235,6 +238,14 @@ export class P2PMultiplayerClient {
       if (!parsed || typeof parsed !== 'object') return;
       msg = parsed as Record<string, unknown>;
     } catch {
+      return;
+    }
+
+    if (topic === topics.chat) {
+      const chat = msg as unknown as ChatMessage;
+      if (chat && typeof chat.text === 'string' && typeof chat.username === 'string') {
+        this.handlers.onChatMessage(chat);
+      }
       return;
     }
 
@@ -380,6 +391,14 @@ export class P2PMultiplayerClient {
             return;
           }
 
+          if (topic === topics.chat) {
+            const chat = msg as unknown as ChatMessage;
+            if (chat && typeof chat.text === 'string' && typeof chat.username === 'string') {
+              this.handlers.onChatMessage(chat);
+            }
+            return;
+          }
+
           if (topic === topics.tele) {
             if (!this.isRacing) return;
             const tele = msg as unknown as RemoteCarTelemetry;
@@ -454,7 +473,7 @@ export class P2PMultiplayerClient {
           return;
         }
 
-        await client.subscribe([topics.fromHost, topics.tele]);
+        await client.subscribe([topics.fromHost, topics.tele, topics.chat]);
 
         if (myOp !== this.opSeq || this.isDisposed) {
           client.close(true);
@@ -624,6 +643,21 @@ export class P2PMultiplayerClient {
       username: profile.username,
     };
     this.mqtt.publish(tele, JSON.stringify(packet));
+  }
+
+  public sendChat(text: string, profile: UserProfile) {
+    if (!this.activeRoomCode || !this.mqtt?.isOpen()) return;
+    const trimmed = text.trim().slice(0, 140);
+    if (!trimmed) return;
+    const { chat } = roomTopics(this.activeRoomCode);
+    const msg: ChatMessage = {
+      id: `${Date.now()}-${makeClientNonce()}`,
+      senderId: profile.id,
+      username: profile.username,
+      text: trimmed,
+      timestamp: Date.now(),
+    };
+    this.mqtt.publish(chat, JSON.stringify(msg));
   }
 
   public leaveRoom() {

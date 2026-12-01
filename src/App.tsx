@@ -19,6 +19,7 @@ import { CAR_SPECS, createDefaultGarages } from './shared/catalog.ts';
 import type {
   CarCustomization,
   CarId,
+  ChatMessage,
   MultiplayerRoomInfo,
   RaceFinishPayload,
   RaceFinishResponse,
@@ -46,6 +47,10 @@ const INITIAL_HUD_SNAPSHOT: DiscreteHudSnapshot = {
   dayPhaseLabel: 'Sunset',
   cameraMode: 'chase',
   topSpeedKmh: 0,
+  nearMissCount: 0,
+  nearMissBurstAt: 0,
+  slipstreamPct: 0,
+  boostPadBurstAt: 0,
   rivalsMinimap: [],
 };
 
@@ -86,6 +91,7 @@ export default function App() {
   }, []);
   const [cameraCycleTrigger, setCameraCycleTrigger] = useState(0);
   const [respawnTrigger, setRespawnTrigger] = useState(0);
+  const [hornTrigger, setHornTrigger] = useState(0);
   const [raceResetKey, setRaceResetKey] = useState(0);
 
   const [previewOverride, setPreviewOverride] = useState<{
@@ -105,6 +111,8 @@ export default function App() {
   const [currentRoom, setCurrentRoom] = useState<MultiplayerRoomInfo | null>(null);
   const [mpError, setMpError] = useState<string | null>(null);
   const [isMultiplayerRace, setIsMultiplayerRace] = useState(false);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [raceChatOpen, setRaceChatOpen] = useState(false);
   const [inviteRoomCode] = useState(() => {
     if (typeof window === 'undefined') return '';
     return (new URLSearchParams(window.location.search).get('room') || '')
@@ -177,6 +185,8 @@ export default function App() {
       p2pRef.current = null;
       setWsConnected(false);
       setCurrentRoom(null);
+      setChatMessages([]);
+      setRaceChatOpen(false);
       return;
     }
 
@@ -198,6 +208,7 @@ export default function App() {
           remoteTelemetryRef.current.clear();
           setIsMultiplayerRace(true);
           setActiveOverlay('none');
+          setRaceChatOpen(false);
           setFinishResult(null);
           setRaceResetKey((k) => k + 1);
           setScenePhase('playing');
@@ -205,10 +216,15 @@ export default function App() {
         onTelemetry: (tele) => {
           remoteTelemetryRef.current.set(tele.id, tele);
         },
+        onChatMessage: (message) => {
+          setChatMessages((prev) => [...prev.slice(-49), message]);
+        },
         onError: (message) => setMpError(message),
         onLeftRoom: () => {
           setCurrentRoom(null);
           setIsMultiplayerRace(false);
+          setChatMessages([]);
+          setRaceChatOpen(false);
         },
       });
       p2pRef.current = p2p;
@@ -247,6 +263,8 @@ export default function App() {
           } else if (type === 'room:left') {
             setCurrentRoom(null);
             setIsMultiplayerRace(false);
+            setChatMessages([]);
+            setRaceChatOpen(false);
           } else if (type === 'error') {
             setMpError(String(msg.message || 'Multiplayer error.'));
           } else if (type === 'race:start') {
@@ -259,6 +277,7 @@ export default function App() {
             remoteTelemetryRef.current.clear();
             setIsMultiplayerRace(true);
             setActiveOverlay('none');
+            setRaceChatOpen(false);
             setFinishResult(null);
             setRaceResetKey((k) => k + 1);
             setScenePhase('playing');
@@ -266,6 +285,11 @@ export default function App() {
             const tele = msg.telemetry as RemoteCarTelemetry;
             if (tele && tele.id) {
               remoteTelemetryRef.current.set(tele.id, tele);
+            }
+          } else if (type === 'room:chat') {
+            const message = msg.message as ChatMessage | undefined;
+            if (message && message.text) {
+              setChatMessages((prev) => [...prev.slice(-49), message]);
             }
           }
         } catch {
@@ -361,6 +385,16 @@ export default function App() {
     }
   }, []);
 
+  const handleSendChat = useCallback((text: string) => {
+    if (p2pRef.current && profileRef.current) {
+      p2pRef.current.sendChat(text, profileRef.current);
+      return;
+    }
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'room:chat', text }));
+    }
+  }, []);
+
   const handleLogout = async () => {
     if (token) {
       logoutAccount(token);
@@ -396,9 +430,11 @@ export default function App() {
         customization={activeCustomization}
         isMultiplayer={isMultiplayerRace}
         gridSlot={multiplayerGridSlot}
+        suppressKeyboardInput={raceChatOpen}
         muted={muted}
         cameraCycleTrigger={cameraCycleTrigger}
         respawnTrigger={respawnTrigger}
+        hornTrigger={hornTrigger}
         raceResetKey={raceResetKey}
         hudRefs={hudRefs}
         touchInputRef={touchInputRef}
@@ -481,9 +517,11 @@ export default function App() {
           brokerIndex={p2pRef.current?.getBrokerIndex() ?? 0}
           publicRooms={publicRooms}
           currentRoom={currentRoom}
+          chatMessages={chatMessages}
           errorMsg={mpError}
           onRefreshRooms={() => wsRef.current?.send(JSON.stringify({ type: 'room:list' }))}
           onCreateRoom={(name) => {
+            setChatMessages([]);
             if (p2pRef.current) {
               void p2pRef.current.createRoom(profile, {
                 name,
@@ -507,6 +545,7 @@ export default function App() {
             );
           }}
           onJoinRoom={(code) => {
+            setChatMessages([]);
             if (p2pRef.current) {
               void p2pRef.current.joinRoom(code, profile, inviteBrokerIdx);
               return;
@@ -514,6 +553,7 @@ export default function App() {
             wsRef.current?.send(JSON.stringify({ type: 'room:join', code }));
           }}
           onLeaveRoom={() => {
+            setChatMessages([]);
             if (p2pRef.current) {
               p2pRef.current.leaveRoom();
               return;
@@ -534,6 +574,7 @@ export default function App() {
             }
             wsRef.current?.send(JSON.stringify({ type: 'room:settings', ...patch }));
           }}
+          onSendChat={handleSendChat}
           onStartOnlineRace={() => {
             if (p2pRef.current) {
               p2pRef.current.startRace();
@@ -561,6 +602,12 @@ export default function App() {
           scenePhase={scenePhase}
           trackId={trackId}
           mode={mode}
+          isMultiplayer={isMultiplayerRace}
+          currentUserId={profile.id}
+          chatMessages={chatMessages}
+          chatOpen={raceChatOpen}
+          onChatOpenChange={setRaceChatOpen}
+          onSendChat={handleSendChat}
           muted={muted}
           showTouchControls={showTouchControls}
           hudRefs={hudRefs}
@@ -572,6 +619,7 @@ export default function App() {
           onToggleTouchControls={() => setTouchOverride(!showTouchControls)}
           onCycleCamera={() => setCameraCycleTrigger((c) => c + 1)}
           onRespawn={() => setRespawnTrigger((r) => r + 1)}
+          onHonk={() => setHornTrigger((h) => h + 1)}
           onPauseToggle={() =>
             setScenePhase((prev) => (prev === 'playing' ? 'paused' : 'playing'))
           }

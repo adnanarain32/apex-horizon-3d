@@ -327,12 +327,38 @@ export const TRACKS: Record<TrackId, TrackDefinition> = {
       { x: -35, y: 0.2, z: 95 },
     ],
   },
+  'neon-skyline': {
+    id: 'neon-skyline',
+    name: 'Neon Skyline Express',
+    region: 'Tokyo Bay Wangan',
+    description: 'Four-lane midnight expressway with neon-lit high-speed sweepers, overpass climbs, and long drafting straights.',
+    roadWidth: 23,
+    defaultLaps: 3,
+    lengthLabel: '3.1 km',
+    difficulty: 'High-Speed',
+    theme: 'neon',
+    defaultWeather: 'clear',
+    defaultTime: 'midnight',
+    controlPoints: [
+      { x: 0, y: 0.2, z: 0 },
+      { x: 0, y: 0.2, z: -185 },
+      { x: 85, y: 5.5, z: -320 },
+      { x: 245, y: 8.5, z: -345 },
+      { x: 355, y: 4.0, z: -225 },
+      { x: 340, y: 0.8, z: -55 },
+      { x: 375, y: 0.4, z: 105 },
+      { x: 265, y: 2.2, z: 225 },
+      { x: 105, y: 1.5, z: 215 },
+      { x: 20, y: 0.4, z: 125 },
+    ],
+  },
 };
 
 export const TRACK_LIST: TrackDefinition[] = [
   TRACKS['neo-harbor'],
   TRACKS['redrock-canyon'],
   TRACKS['alpine-frost'],
+  TRACKS['neon-skyline'],
 ];
 
 export const ACHIEVEMENTS: AchievementDef[] = [

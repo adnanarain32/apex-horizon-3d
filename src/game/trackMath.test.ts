@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { TRACKS } from '../shared/catalog.ts';
 import { compileTrack, getTrackPointAtProgress, projectOntoTrack } from './trackMath.ts';
 
-test('compileTrack produces closed smooth loop with positive length for all 3 tracks', () => {
+test('compileTrack produces closed smooth loop with positive length for all circuits', () => {
   for (const trackId of Object.keys(TRACKS) as Array<keyof typeof TRACKS>) {
     const compiled = compileTrack(TRACKS[trackId]);
     assert.ok(compiled.totalLength > 600, `${trackId} should be > 600m`);

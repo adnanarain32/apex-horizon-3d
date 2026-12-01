@@ -141,8 +141,10 @@ export default function ProgressModal({
                 >
                   <option value="">All Modes</option>
                   <option value="circuit">Circuit Race</option>
-                  <option value="time-trial">Time Trial</option>
+                  <option value="traffic-one-way">One-Way Traffic</option>
+                  <option value="traffic-two-way">Two-Way Traffic</option>
                   <option value="drift">Drift Sprint</option>
+                  <option value="time-trial">Time Trial</option>
                 </select>
               </div>
 

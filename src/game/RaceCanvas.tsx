@@ -14,7 +14,13 @@ import type {
   WeatherPreset,
 } from '../shared/types.ts';
 import { ProceduralAudio } from './audio.ts';
-import { applyCarCustomizationToRig, buildCompositeCar, type CarVisualRig } from './carBuilder.ts';
+import {
+  applyCarCustomizationToRig,
+  buildCompositeCar,
+  buildTrafficVehicle,
+  createNameplateSprite,
+  type CarVisualRig,
+} from './carBuilder.ts';
 import {
   type CarInputState,
   type CarPhysicsState,
@@ -23,7 +29,23 @@ import {
   resolveCarCollisions,
   stepCarPhysics,
 } from './physics.ts';
+import {
+  applySlipstreamPull,
+  type BoostPad,
+  computeSlipstreamFactor,
+  createBoostPads,
+  type DraftTarget,
+  stepBoostPadTriggers,
+} from './raceAssists.ts';
 import { type CompiledTrack, compileTrack } from './trackMath.ts';
+import {
+  isTrafficMode,
+  nudgeTrafficFromHorn,
+  resolveTrafficInteractions,
+  spawnTrafficFleet,
+  stepTrafficFleet,
+  type TrafficCarState,
+} from './traffic.ts';
 import { buildWorldEnvironment, type WorldEnvironmentRig } from './worldBuilder.ts';
 
 export type CameraMode = 'chase' | 'hood' | 'far';
@@ -51,6 +73,10 @@ export interface DiscreteHudSnapshot {
   dayPhaseLabel: string;
   cameraMode: CameraMode;
   topSpeedKmh: number;
+  nearMissCount: number;
+  nearMissBurstAt: number;
+  slipstreamPct: number;
+  boostPadBurstAt: number;
   rivalsMinimap: Array<{ id: string; x: number; z: number; isPlayer: boolean }>;
 }
 
@@ -64,9 +90,11 @@ interface RaceCanvasProps {
   customization: CarCustomization;
   isMultiplayer: boolean;
   gridSlot?: number;
+  suppressKeyboardInput?: boolean;
   muted: boolean;
   cameraCycleTrigger: number;
   respawnTrigger: number;
+  hornTrigger?: number;
   raceResetKey: number;
   hudRefs: React.MutableRefObject<RaceHudRefs>;
   touchInputRef: React.MutableRefObject<CarInputState>;
@@ -112,6 +140,7 @@ export default function RaceCanvas(props: RaceCanvasProps) {
     resetRace: () => void;
     cycleCamera: () => void;
     respawnPlayer: () => void;
+    triggerHorn: () => void;
   } | null>(null);
 
   // Sync track changes without remounting renderer
@@ -147,6 +176,13 @@ export default function RaceCanvas(props: RaceCanvasProps) {
       simBridgeRef.current?.respawnPlayer();
     }
   }, [props.respawnTrigger]);
+
+  // Horn trigger
+  useEffect(() => {
+    if ((props.hornTrigger ?? 0) > 0) {
+      simBridgeRef.current?.triggerHorn();
+    }
+  }, [props.hornTrigger]);
 
   // Mute sync
   useEffect(() => {
@@ -247,6 +283,8 @@ export default function RaceCanvas(props: RaceCanvasProps) {
 
     // Dynamic world + cars state
     let compiledTrack: CompiledTrack = compileTrack(TRACKS[propsRef.current.trackId]);
+    let boostPads: BoostPad[] = createBoostPads(compiledTrack);
+    const boostCooldowns = new Map<string, number>();
     let worldRig: WorldEnvironmentRig = buildWorldEnvironment(scene, compiledTrack, propsRef.current.trackId, {
       isSoftwareGl,
       maxAnisotropy: maxAniso,
@@ -256,13 +294,31 @@ export default function RaceCanvas(props: RaceCanvasProps) {
     let playerRig: CarVisualRig;
     let aiStates: CarPhysicsState[] = [];
     let aiRigs: CarVisualRig[] = [];
-    const remoteRigs = new Map<string, { rig: CarVisualRig; carId: CarId; x: number; y: number; z: number; heading: number }>();
+    let trafficStates: TrafficCarState[] = [];
+    let trafficMeshes: THREE.Group[] = [];
+    const remoteRigs = new Map<
+      string,
+      {
+        rig: CarVisualRig;
+        nameplate: THREE.Sprite;
+        username: string;
+        carId: CarId;
+        x: number;
+        y: number;
+        z: number;
+        heading: number;
+      }
+    >();
 
     let cameraMode: CameraMode = 'chase';
     const camPos = new THREE.Vector3(0, 5, 12);
     const camLook = new THREE.Vector3(0, 1, 0);
     let trauma = 0;
     let hitstopTimer = 0;
+    let nearMissCount = 0;
+    let nearMissBurstAt = 0;
+    let boostPadBurstAt = 0;
+    let slipstreamFactor = 0;
     let showcaseOrbitAngle = 0.6;
     let isDraggingShowcase = false;
     let lastDragX = 0;
@@ -275,11 +331,21 @@ export default function RaceCanvas(props: RaceCanvasProps) {
     let lastHudEmitTime = 0;
     let lastTelemetryEmitTime = 0;
 
+    function disposeRemoteEntry(entry: { rig: CarVisualRig; nameplate: THREE.Sprite }) {
+      scene.remove(entry.rig.root);
+      const mat = entry.nameplate.material as THREE.SpriteMaterial;
+      mat.map?.dispose();
+      mat.dispose();
+    }
+
     function clearAiAndRemoteCars() {
       aiRigs.forEach((r) => scene.remove(r.root));
       aiRigs = [];
       aiStates = [];
-      remoteRigs.forEach((entry) => scene.remove(entry.rig.root));
+      trafficMeshes.forEach((m) => scene.remove(m));
+      trafficMeshes = [];
+      trafficStates = [];
+      remoteRigs.forEach((entry) => disposeRemoteEntry(entry));
       remoteRigs.clear();
     }
 
@@ -351,12 +417,30 @@ export default function RaceCanvas(props: RaceCanvasProps) {
         });
       }
 
+      // Spawn civilian traffic fleet for One-Way or Two-Way Traffic modes (Solo & Multiplayer)
+      if (isTrafficMode(p.mode)) {
+        trafficStates = spawnTrafficFleet(compiledTrack, p.mode, 22);
+        const nightPreview = p.timePreset === 'midnight' || p.timePreset === 'dawn' ? 0.8 : 0.2;
+        trafficMeshes = trafficStates.map((tc) => {
+          const mesh = buildTrafficVehicle(tc.kind, tc.color, nightPreview);
+          mesh.position.set(tc.x, tc.y, tc.z);
+          mesh.rotation.y = tc.heading;
+          scene.add(mesh);
+          return mesh;
+        });
+      }
+
       countdownTimer = 3.2;
       lastBeepSec = 4;
       raceElapsedMs = 0;
       raceFinishedDispatched = false;
       hitstopTimer = 0;
       trauma = 0;
+      nearMissCount = 0;
+      nearMissBurstAt = 0;
+      boostPadBurstAt = 0;
+      slipstreamFactor = 0;
+      boostCooldowns.clear();
     }
 
     initCarsForCurrentTrack();
@@ -365,6 +449,7 @@ export default function RaceCanvas(props: RaceCanvasProps) {
       rebuildWorld: (newTrackId: TrackId) => {
         worldRig.dispose();
         compiledTrack = compileTrack(TRACKS[newTrackId]);
+        boostPads = createBoostPads(compiledTrack);
         worldRig = buildWorldEnvironment(scene, compiledTrack, newTrackId, {
           isSoftwareGl,
           maxAnisotropy: maxAniso,
@@ -406,13 +491,23 @@ export default function RaceCanvas(props: RaceCanvasProps) {
         playerState.vz = 0;
         playerState.heading = Math.atan2(-s.tx, -s.tz);
       },
+      triggerHorn: () => {
+        audio.playHorn();
+        if (playerState && trafficStates.length > 0) {
+          nudgeTrafficFromHorn(playerState, trafficStates, compiledTrack);
+        }
+      },
     };
 
-    // Unified Input Hygiene (held keys + blur cleanup)
+    // Unified Input Hygiene (held keys + blur cleanup + chat focus isolation)
     const keysHeld = new Set<string>();
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+      if (
+        propsRef.current.suppressKeyboardInput ||
+        (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT'))
+      ) {
+        keysHeld.clear();
         return;
       }
       const code = e.code;
@@ -423,6 +518,8 @@ export default function RaceCanvas(props: RaceCanvasProps) {
           simBridgeRef.current?.cycleCamera();
         } else if (code === 'KeyR' && !e.repeat) {
           simBridgeRef.current?.respawnPlayer();
+        } else if (code === 'KeyH' && !e.repeat) {
+          simBridgeRef.current?.triggerHorn();
         } else if ((code === 'Escape' || code === 'KeyP') && !e.repeat) {
           propsRef.current.onTogglePause();
         }
@@ -624,16 +721,21 @@ export default function RaceCanvas(props: RaceCanvasProps) {
         } else {
           // Read player input (keyboard + mobile touch pads)
           const ti = p.touchInputRef.current;
-          const kbThrottle = keysHeld.has('KeyW') || keysHeld.has('ArrowUp') ? 1 : 0;
-          const kbBrake = keysHeld.has('KeyS') || keysHeld.has('ArrowDown') ? 1 : 0;
-          const kbLeft = keysHeld.has('KeyA') || keysHeld.has('ArrowLeft') ? 1 : 0;
-          const kbRight = keysHeld.has('KeyD') || keysHeld.has('ArrowRight') ? 1 : 0;
+          if (p.suppressKeyboardInput) {
+            keysHeld.clear();
+          }
+          const kbThrottle = !p.suppressKeyboardInput && (keysHeld.has('KeyW') || keysHeld.has('ArrowUp')) ? 1 : 0;
+          const kbBrake = !p.suppressKeyboardInput && (keysHeld.has('KeyS') || keysHeld.has('ArrowDown')) ? 1 : 0;
+          const kbLeft = !p.suppressKeyboardInput && (keysHeld.has('KeyA') || keysHeld.has('ArrowLeft')) ? 1 : 0;
+          const kbRight = !p.suppressKeyboardInput && (keysHeld.has('KeyD') || keysHeld.has('ArrowRight')) ? 1 : 0;
           const throttle = Math.max(kbThrottle, ti.throttle);
           const brake = Math.max(kbBrake, ti.brake);
           const steer = Math.max(-1, Math.min(1, kbLeft - kbRight + ti.steer));
-          const handbrake = keysHeld.has('Space') || ti.handbrake;
+          const handbrake = (!p.suppressKeyboardInput && keysHeld.has('Space')) || ti.handbrake;
           const nitro =
-            keysHeld.has('ShiftLeft') || keysHeld.has('ShiftRight') || keysHeld.has('KeyN') || ti.nitro;
+            (!p.suppressKeyboardInput &&
+              (keysHeld.has('ShiftLeft') || keysHeld.has('ShiftRight') || keysHeld.has('KeyN'))) ||
+            ti.nitro;
 
           const playerInput: CarInputState = raceLive && !playerState.finished
             ? { throttle, brake, steer, handbrake, nitro }
@@ -647,6 +749,10 @@ export default function RaceCanvas(props: RaceCanvasProps) {
             for (let stepIdx = 0; stepIdx < steps; stepIdx++) {
               raceElapsedMs += subDt * 1000;
               const prevLap = playerState.lap;
+
+              if (trafficStates.length > 0) {
+                stepTrafficFleet(trafficStates, compiledTrack, subDt);
+              }
 
               stepCarPhysics(
                 playerState,
@@ -671,11 +777,12 @@ export default function RaceCanvas(props: RaceCanvasProps) {
 
               // Step AI rivals competitively with traffic awareness & adaptive pace
               const allCars = [playerState, ...aiStates];
+              const aiObstacles = trafficStates.length > 0 ? [...allCars, ...trafficStates] : allCars;
               for (let i = 0; i < aiStates.length; i++) {
                 const ai = aiStates[i];
                 const aiInput = ai.finished
                   ? { throttle: 0, brake: 0.5, steer: 0, handbrake: false, nitro: false }
-                  : computeAiInput(ai, compiledTrack, raceElapsedMs, allCars, playerState.totalProgress);
+                  : computeAiInput(ai, compiledTrack, raceElapsedMs, aiObstacles, playerState.totalProgress);
                 stepCarPhysics(
                   ai,
                   aiInput,
@@ -688,7 +795,80 @@ export default function RaceCanvas(props: RaceCanvasProps) {
                 );
               }
 
-              resolveCarCollisions([playerState, ...aiStates]);
+              resolveCarCollisions(allCars);
+
+              // Slipstream aero drafting behind AI or Multiplayer rivals
+              const draftTargets: DraftTarget[] = aiStates.map((a) => ({
+                id: a.id,
+                x: a.x,
+                y: a.y,
+                z: a.z,
+                speedMs: a.speedMs,
+              }));
+              if (p.isMultiplayer) {
+                for (const [uid, tele] of p.remoteTelemetryRef.current.entries()) {
+                  draftTargets.push({
+                    id: uid,
+                    x: tele.x,
+                    y: tele.y,
+                    z: tele.z,
+                    speedMs: tele.speedMs,
+                  });
+                }
+              }
+              slipstreamFactor = computeSlipstreamFactor(playerState, draftTargets);
+              applySlipstreamPull(playerState, slipstreamFactor, subDt);
+
+              // Track Boost Pads
+              const padHits = stepBoostPadTriggers(allCars, boostPads, boostCooldowns, subDt);
+              for (const hit of padHits) {
+                if (hit.isPlayer) {
+                  boostPadBurstAt = now;
+                  audio.playBoostPad();
+                  for (let sp = 0; sp < 10; sp++) {
+                    spawnParticle(
+                      hit.x,
+                      hit.y,
+                      hit.z,
+                      (Math.random() - 0.5) * 7,
+                      1.8 + Math.random() * 2.5,
+                      (Math.random() - 0.5) * 7,
+                      0.55,
+                      0.42,
+                      0x22d3ee
+                    );
+                  }
+                }
+              }
+
+              if (trafficStates.length > 0) {
+                const tEvents = resolveTrafficInteractions(allCars, trafficStates);
+                if (tEvents.nearMisses > 0) {
+                  nearMissCount += tEvents.nearMisses;
+                  nearMissBurstAt = now;
+                  audio.playLapChime(false);
+                }
+                for (const hit of tEvents.hits) {
+                  if (hit.isPlayer) {
+                    trauma = Math.min(1, trauma + hit.intensity * 0.85);
+                    if (hit.intensity > 0.5) hitstopTimer = 0.045;
+                    audio.playImpact(hit.intensity);
+                    for (let sp = 0; sp < 8; sp++) {
+                      spawnParticle(
+                        hit.x,
+                        hit.y,
+                        hit.z,
+                        (Math.random() - 0.5) * 9,
+                        2.5 + Math.random() * 3,
+                        (Math.random() - 0.5) * 9,
+                        0.45,
+                        0.38,
+                        0xfbbf24
+                      );
+                    }
+                  }
+                }
+              }
             }
 
             // Spawn tire smoke / drift particles
@@ -735,21 +915,40 @@ export default function RaceCanvas(props: RaceCanvasProps) {
           for (let i = 0; i < aiStates.length; i++) {
             syncVisualCar(aiRigs[i], aiStates[i], false, envInfo.nightFactor);
           }
+          for (let i = 0; i < trafficStates.length; i++) {
+            const tc = trafficStates[i];
+            const mesh = trafficMeshes[i];
+            if (mesh) {
+              mesh.position.set(tc.x, tc.y, tc.z);
+              mesh.rotation.y = tc.heading;
+            }
+          }
 
-          // Sync Multiplayer remote cars
+          // Sync Multiplayer remote cars with 3D floating nameplates
           if (p.isMultiplayer) {
             const remoteMap = p.remoteTelemetryRef.current;
             for (const [uid, tele] of remoteMap.entries()) {
               let entry = remoteRigs.get(uid);
-              if (!entry || entry.carId !== tele.carId) {
-                if (entry) scene.remove(entry.rig.root);
+              if (!entry || entry.carId !== tele.carId || entry.username !== tele.username) {
+                if (entry) disposeRemoteEntry(entry);
                 const rig = buildCompositeCar(tele.carId, tele.customization, {
                   isSoftwareGl,
                   enableSpotLight: false,
                   maxAnisotropy: maxAniso,
                 });
+                const nameplate = createNameplateSprite(tele.username || 'Racer');
+                rig.root.add(nameplate);
                 scene.add(rig.root);
-                entry = { rig, carId: tele.carId, x: tele.x, y: tele.y, z: tele.z, heading: tele.heading };
+                entry = {
+                  rig,
+                  nameplate,
+                  username: tele.username,
+                  carId: tele.carId,
+                  x: tele.x,
+                  y: tele.y,
+                  z: tele.z,
+                  heading: tele.heading,
+                };
                 remoteRigs.set(uid, entry);
               }
               const lerpF = 1 - Math.exp(-16 * dt);
@@ -876,10 +1075,21 @@ export default function RaceCanvas(props: RaceCanvasProps) {
         }
         particleInst.instanceMatrix.needsUpdate = true;
 
-        // Smooth Damped Chase / Hood / Far Camera + Speed FOV + Trauma Shake
+        // Smooth Velocity-Blended Chase / Hood / Far Camera + Speed FOV + Trauma Shake
         const fx = -Math.sin(playerState.heading);
         const fz = -Math.cos(playerState.heading);
-        const camDamp = 1 - Math.exp(-9.5 * dt);
+        let camDirX = fx;
+        let camDirZ = fz;
+        if (playerState.forwardSpeedMs > 8 && playerState.speedMs > 8) {
+          const vxNorm = playerState.vx / playerState.speedMs;
+          const vzNorm = playerState.vz / playerState.speedMs;
+          camDirX = fx * 0.72 + vxNorm * 0.28;
+          camDirZ = fz * 0.72 + vzNorm * 0.28;
+          const dirLen = Math.hypot(camDirX, camDirZ) || 1;
+          camDirX /= dirLen;
+          camDirZ /= dirLen;
+        }
+        const camDamp = 1 - Math.exp(-10.5 * dt);
 
         if (cameraMode === 'hood') {
           _camDesiredPos.set(playerState.x + fx * 0.4, playerState.y + 1.38, playerState.z + fz * 0.4);
@@ -890,14 +1100,14 @@ export default function RaceCanvas(props: RaceCanvasProps) {
           const distBack = cameraMode === 'far' ? 11.2 : 7.8;
           const heightUp = cameraMode === 'far' ? 4.2 : 2.95;
           _camDesiredPos.set(
-            playerState.x - fx * distBack,
+            playerState.x - camDirX * distBack,
             playerState.y + heightUp,
-            playerState.z - fz * distBack
+            playerState.z - camDirZ * distBack
           );
           _camDesiredLook.set(
-            playerState.x + fx * 8.5,
+            playerState.x + camDirX * 8.5,
             playerState.y + 1.05,
-            playerState.z + fz * 8.5
+            playerState.z + camDirZ * 8.5
           );
           camPos.lerp(_camDesiredPos, camDamp);
           camLook.lerp(_camDesiredLook, camDamp);
@@ -962,6 +1172,10 @@ export default function RaceCanvas(props: RaceCanvasProps) {
             dayPhaseLabel: envInfo.dayPhaseLabel,
             cameraMode,
             topSpeedKmh: Math.round(playerState.topSpeedReachedKmh),
+            nearMissCount,
+            nearMissBurstAt,
+            slipstreamPct: Math.round(slipstreamFactor * 100),
+            boostPadBurstAt,
             rivalsMinimap,
           });
         }

@@ -66,6 +66,7 @@ export interface CarPhysicsState {
   forwardSpeedMs: number;
   lateralSpeedMs: number;
   steerAngle: number; // visual wheel angle rad
+  steerInputSmooth: number; // smoothed steering command -1..1
   wheelSpin: number; // cumulative wheel rotation rad
   rpm: number; // 1000..8500
   gear: number; // -1 (R), 1..6
@@ -106,8 +107,8 @@ export function computeCarPerformance(
   const maxSpeedMs = topSpeedKmh / 3.6;
   const accel = spec.baseStats.accel + (u.engine - 1) * 1.4 + (u.turbo - 1) * 2.2;
   const handlingScore = Math.min(100, spec.baseStats.handling + (u.tires - 1) * 3.5 + (u.suspension - 1) * 3 + aeroBonus * 0.6);
-  const lateralGrip = 11.5 + (handlingScore / 100) * 6.5;
-  const steerResponse = 2.55 + (u.suspension - 1) * 0.14 + aeroBonus * 0.015;
+  const lateralGrip = 9.8 + (handlingScore / 100) * 5.2;
+  const steerResponse = 2.75 + (u.suspension - 1) * 0.14 + aeroBonus * 0.015;
   const braking = spec.baseStats.braking + (u.brakes - 1) * 3.4;
   const driftControl = Math.min(100, spec.baseStats.driftControl + (u.suspension - 1) * 2.5);
   const nitroMultiplier = spec.baseStats.nitroPower + (u.nitrous - 1) * 0.045;
@@ -216,6 +217,7 @@ export function createCarState(params: {
     forwardSpeedMs: 0,
     lateralSpeedMs: 0,
     steerAngle: 0,
+    steerInputSmooth: 0,
     wheelSpin: 0,
     rpm: 1100,
     gear: 1,
@@ -248,7 +250,7 @@ export function computeAiInput(
   state: CarPhysicsState,
   track: CompiledTrack,
   raceTimeMs: number,
-  rivals: CarPhysicsState[] = [],
+  rivals: Array<{ id: string; x: number; z: number }> = [],
   playerTotalProgress?: number
 ): CarInputState {
   const proj = projectOntoTrack(track, state.x, state.z, state.sampleIndex);
@@ -284,12 +286,12 @@ export function computeAiInput(
     const distSq = dx * dx + dz * dz;
     if (distSq > 340) continue; // > 18.4m
     const forwardDist = dx * proj.tx + dz * proj.tz;
-    if (forwardDist > 1.0 && forwardDist < 18.0) {
+    if (forwardDist > 1.0 && forwardDist < 22.0) {
       const latDiff = dx * proj.rx + dz * proj.rz;
-      if (Math.abs(latDiff) < 3.6) {
+      if (Math.abs(latDiff) < 3.8) {
         // Pick the clearer side toward centerline
         const pushDir = latDiff >= 0 ? -1 : 1;
-        avoidOffset += pushDir * (3.8 - Math.abs(latDiff));
+        avoidOffset += pushDir * (4.1 - Math.abs(latDiff));
       }
     }
   }
@@ -391,28 +393,37 @@ export function stepCarPhysics(
   const activeMaxSpeed = perf.maxSpeedMs * (wantsNitro ? perf.nitroMultiplier : 1.0);
   const activeAccel = perf.accel * (wantsNitro ? perf.nitroMultiplier * 1.15 : 1.0);
 
-  // Steering & yaw dynamics (speed-sensitive, crisp & non-sloppy)
-  const absFwd = Math.abs(state.vx * fx + state.vz * fz);
-  const speedNorm = Math.min(1, absFwd / 55);
-  const lowSpeedFactor = absFwd > 0.25 ? Math.max(0.22, Math.min(1, absFwd / 3.8)) : 0;
-  const highSpeedDamp = 1.0 - speedNorm * 0.34;
-  const currentFwd = state.vx * fx + state.vz * fz;
-  const reverseSign = currentFwd < -0.5 ? -1 : 1;
+  // Steering & yaw dynamics (progressive keyboard/touch ramp, responsive turn-in, counter-steer drift stability)
+  const absFwd = Math.abs(vForward);
+  const speedNorm = Math.min(1, absFwd / 62);
+  const lowSpeedFactor = absFwd > 0.2 ? Math.max(0.32, Math.min(1, absFwd / 2.2)) : 0;
+  const highSpeedDamp = 1.0 - speedNorm * 0.28;
+  const reverseSign = vForward < -0.2 ? -1 : 1;
 
-  // Smooth steering wheel angle
-  const targetSteerAngle = input.steer * 0.44;
-  state.steerAngle += (targetSteerAngle - state.steerAngle) * Math.min(1, 14 * dt);
+  // Smooth steering ramp prevents binary keyboard snap while keeping turn-in crisp
+  const steerSlew = Math.abs(input.steer) > Math.abs(state.steerInputSmooth) ? 13.5 : 17.0;
+  state.steerInputSmooth += (input.steer - state.steerInputSmooth) * Math.min(1, steerSlew * dt);
 
-  const driftSteerBoost = input.handbrake ? 1.35 : 1.0;
+  const targetSteerAngle = state.steerInputSmooth * 0.46;
+  state.steerAngle += (targetSteerAngle - state.steerAngle) * Math.min(1, 16 * dt);
+
+  // Counter-steering against active lateral slide stabilizes drift angle cleanly
+  const isCounterSteering =
+    Math.abs(vLateral) > 2.0 &&
+    Math.abs(state.steerInputSmooth) > 0.15 &&
+    Math.sign(state.steerInputSmooth) === Math.sign(vLateral);
+
+  const driftSteerBoost = input.handbrake ? (isCounterSteering ? 0.92 : 1.24) : 1.0;
   const targetYawRate =
-    input.steer *
+    state.steerInputSmooth *
     perf.steerResponse *
     lowSpeedFactor *
     highSpeedDamp *
     driftSteerBoost *
     reverseSign;
 
-  state.yawRate += (targetYawRate - state.yawRate) * Math.min(1, 16 * dt);
+  const yawTrackRate = isCounterSteering ? 20 : 14.5;
+  state.yawRate += (targetYawRate - state.yawRate) * Math.min(1, yawTrackRate * dt);
   state.heading += state.yawRate * dt;
 
   // Project existing world momentum onto updated chassis axes
@@ -427,23 +438,23 @@ export function stepCarPhysics(
   // Apply longitudinal throttle / brake / reverse along new heading
   if (input.throttle > 0) {
     const speedRatio = Math.max(0, vForward / activeMaxSpeed);
-    const torqueCurve = Math.max(0.18, 1.0 - speedRatio * speedRatio * 0.72);
+    const torqueCurve = Math.max(0.24, 1.08 - speedRatio * speedRatio * 0.72);
     vForward += input.throttle * activeAccel * torqueCurve * dt;
   }
 
   if (input.brake > 0) {
-    if (vForward > 1.5) {
-      vForward -= input.brake * perf.braking * weatherMod.brakeMultiplier * dt;
+    if (vForward > 1.2) {
+      vForward -= input.brake * perf.braking * 0.78 * weatherMod.brakeMultiplier * dt;
       if (vForward < 0) vForward = 0;
     } else {
-      vForward -= input.brake * perf.accel * 0.55 * dt;
-      vForward = Math.max(-18, vForward);
+      vForward -= input.brake * perf.accel * 0.62 * dt;
+      vForward = Math.max(-20, vForward);
     }
   }
 
   // Rolling resistance & aerodynamic drag
-  const dragCoeff = 0.0028 * weatherMod.dragMultiplier;
-  const rollingDrag = 0.65;
+  const dragCoeff = 0.0026 * weatherMod.dragMultiplier;
+  const rollingDrag = 1.15;
   if (input.throttle <= 0.02 && input.brake <= 0.02) {
     if (Math.abs(vForward) < 0.25) {
       vForward = 0;
@@ -453,18 +464,20 @@ export function stepCarPhysics(
   }
   vForward -= vForward * Math.abs(vForward) * dragCoeff * dt;
 
-  // Lateral tire friction (high grip cancels slip cleanly; handbrake lowers rear grip for controlled drifts)
+  // Lateral tire friction (high grip carves corners cleanly; handbrake drops rear grip smoothly for drifts)
   const slipGripFactor = input.handbrake
-    ? 2.2 + (perf.driftControl / 100) * 1.4
+    ? 3.1 + (perf.driftControl / 100) * 1.6
     : perf.lateralGrip * weatherMod.gripMultiplier;
 
   const lateralDamp = Math.exp(-slipGripFactor * dt);
   const prevLat = vLateral;
   vLateral *= lateralDamp;
-  // Redirect a portion of tire cornering load into forward drive (real cornering traction)
   if (!input.handbrake) {
     const absorbed = Math.abs(prevLat - vLateral);
-    vForward += absorbed * 0.25;
+    vForward += absorbed * 0.08;
+  } else {
+    // Gentle speed scrub during deep handbrake drifts
+    vForward *= Math.exp(-0.35 * dt);
   }
   vForward = Math.min(activeMaxSpeed, vForward);
 
@@ -492,23 +505,22 @@ export function stepCarPhysics(
     state.x = proj.closestX + proj.rx * sign * barrierLimit;
     state.z = proj.closestZ + proj.rz * sign * barrierLimit;
 
-    // Reflect/damp only outward velocity component so car slides along guardrail without stalling
+    // Soft slide along guardrail without pinball bouncing
     const vOut = state.vx * proj.rx + state.vz * proj.rz;
     if (vOut * sign > 0) {
       const impact = Math.abs(vOut);
-      state.wallHitIntensity = impact > 2.5 ? Math.min(1, impact / 22) : 0;
-      const bounce = impact > 4.0 ? 1.14 : 1.02;
+      state.wallHitIntensity = impact > 2.8 ? Math.min(1, impact / 22) : 0;
+      const bounce = impact > 4.0 ? 1.07 : 1.02;
       state.vx -= proj.rx * vOut * bounce;
       state.vz -= proj.rz * vOut * bounce;
-      // Only scrub notable forward momentum on real wall impacts, not light grazes
-      const scrapeRetention = impact > 2.8 ? Math.max(0.84, 1.0 - impact * 0.01) : 0.992;
+      const scrapeRetention = impact > 2.8 ? Math.max(0.88, 1.0 - impact * 0.008) : 0.995;
       state.vx *= scrapeRetention;
       state.vz *= scrapeRetention;
-      // Gently steer nose back parallel to track tangent when scraping
-      if (impact > 1.2) {
+      // Gently align nose along barrier tangent when scraping
+      if (impact > 1.4) {
         const tangentHeading = Math.atan2(-proj.tx, -proj.tz);
         const hDiff = normalizeAngleDiff(tangentHeading, state.heading);
-        state.heading += hDiff * Math.min(0.24, impact * 0.015);
+        state.heading += hDiff * Math.min(0.16, impact * 0.01);
       }
     }
   }

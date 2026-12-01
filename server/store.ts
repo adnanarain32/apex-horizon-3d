@@ -312,7 +312,11 @@ export function recordRaceFinish(
   syncDailyState(user);
 
   user.totalRaces += 1;
-  const isWin = payload.mode === 'circuit' && payload.position === 1;
+  const isRacePlacementMode =
+    payload.mode === 'circuit' ||
+    payload.mode === 'traffic-one-way' ||
+    payload.mode === 'traffic-two-way';
+  const isWin = isRacePlacementMode && payload.position === 1;
   if (isWin) user.totalWins += 1;
 
   const roundedDrift = Math.round(payload.driftScore);
@@ -322,17 +326,16 @@ export function recordRaceFinish(
 
   // Reward credits & rating
   const baseReward = payload.mode === 'time-trial' ? 280 : 320;
-  const posBonus =
-    payload.mode === 'circuit'
-      ? Math.max(0, (payload.totalRacers - payload.position) * 140)
-      : 0;
+  const posBonus = isRacePlacementMode
+    ? Math.max(0, (payload.totalRacers - payload.position) * 140)
+    : 0;
   const driftBonus = Math.min(450, Math.round(roundedDrift * 0.08));
   const weatherBonus = payload.weather === 'rain' || payload.weather === 'storm' ? 120 : 0;
   const earnedCredits = baseReward + posBonus + driftBonus + weatherBonus;
   user.credits += earnedCredits;
 
   let ratingDelta = 12;
-  if (payload.mode === 'circuit') {
+  if (isRacePlacementMode) {
     ratingDelta = payload.position === 1 ? 35 : payload.position === 2 ? 18 : payload.position === 3 ? 6 : -8;
   }
   if (payload.isMultiplayer) ratingDelta = Math.round(ratingDelta * 1.4);

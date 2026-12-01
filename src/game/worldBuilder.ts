@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { ActiveWeather, TimePreset, TrackId, WeatherPreset } from '../shared/types.ts';
+import { createBoostPads } from './raceAssists.ts';
 import type { CompiledTrack } from './trackMath.ts';
 
 export interface WorldEnvironmentRig {
@@ -20,7 +21,7 @@ export interface WorldEnvironmentRig {
   }) => { activeWeather: ActiveWeather; dayPhaseLabel: string; nightFactor: number };
 }
 
-function createAsphaltTexture(theme: 'harbor' | 'canyon' | 'alpine'): {
+function createAsphaltTexture(theme: 'harbor' | 'canyon' | 'alpine' | 'neon'): {
   map: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
 } {
@@ -29,7 +30,14 @@ function createAsphaltTexture(theme: 'harbor' | 'canyon' | 'alpine'): {
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = theme === 'canyon' ? '#2c2927' : theme === 'alpine' ? '#252b34' : '#1e232c';
+  ctx.fillStyle =
+    theme === 'canyon'
+      ? '#2c2927'
+      : theme === 'alpine'
+        ? '#252b34'
+        : theme === 'neon'
+          ? '#151926'
+          : '#1e232c';
   ctx.fillRect(0, 0, 512, 512);
 
   // Asphalt micro-aggregate grain
@@ -42,7 +50,7 @@ function createAsphaltTexture(theme: 'harbor' | 'canyon' | 'alpine'): {
   }
 
   // Outer crisp shoulder stripes
-  ctx.fillStyle = theme === 'harbor' ? '#22d3ee' : '#f59e0b';
+  ctx.fillStyle = theme === 'neon' ? '#e879f9' : theme === 'harbor' ? '#22d3ee' : '#f59e0b';
   ctx.fillRect(14, 0, 12, 512);
   ctx.fillRect(486, 0, 12, 512);
 
@@ -122,6 +130,35 @@ function createTowerFacadeTexture(): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function createBoostPadTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = 'rgba(6, 182, 212, 0.22)';
+  ctx.fillRect(0, 0, 128, 256);
+  ctx.strokeStyle = '#22d3ee';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(6, 6, 116, 244);
+
+  const colors = ['#f59e0b', '#22d3ee', '#38bdf8'];
+  for (let i = 0; i < 3; i++) {
+    const y = 190 - i * 66;
+    ctx.strokeStyle = colors[i];
+    ctx.lineWidth = 14;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(22, y + 26);
+    ctx.lineTo(64, y - 10);
+    ctx.lineTo(106, y + 26);
+    ctx.stroke();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
 
@@ -290,7 +327,9 @@ export function buildWorldEnvironment(
       ? 0x7c4629
       : track.def.theme === 'alpine'
         ? 0xcbd5e1
-        : 0x182430;
+        : track.def.theme === 'neon'
+          ? 0x0b0f1b
+          : 0x182430;
   const terrainGeo = new THREE.PlaneGeometry(2400, 2400, 1, 1);
   terrainGeo.rotateX(-Math.PI / 2);
   const terrainMat = new THREE.MeshStandardMaterial({
@@ -346,7 +385,14 @@ export function buildWorldEnvironment(
 
   // Raised Apex Curbs (Left & Right shoulders)
   const curbMat = new THREE.MeshStandardMaterial({
-    color: track.def.theme === 'harbor' ? 0x0ea5e9 : 0xef4444,
+    color:
+      track.def.theme === 'neon'
+        ? 0xd946ef
+        : track.def.theme === 'harbor'
+          ? 0x0ea5e9
+          : 0xef4444,
+    emissive: track.def.theme === 'neon' ? 0x701a75 : 0x000000,
+    emissiveIntensity: track.def.theme === 'neon' ? 0.85 : 0,
     roughness: 0.65,
     metalness: 0.1,
   });
@@ -355,6 +401,34 @@ export function buildWorldEnvironment(
   worldGroup.add(new THREE.Mesh(curbGeoL, curbMat), new THREE.Mesh(curbGeoR, curbMat));
   disposableGeos.push(curbGeoL, curbGeoR);
   disposableMats.push(curbMat);
+
+  // Glowing 3D Chevron Boost Pads placed along track straights/exits
+  const boostPads = createBoostPads(track);
+  const boostTex = createBoostPadTexture();
+  boostTex.anisotropy = options.maxAnisotropy;
+  disposableTex.push(boostTex);
+  const boostGeo = new THREE.PlaneGeometry(3.6, 5.4);
+  boostGeo.rotateX(-Math.PI / 2);
+  const boostMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    map: boostTex,
+    emissive: 0x22d3ee,
+    emissiveMap: boostTex,
+    emissiveIntensity: 1.6,
+    transparent: true,
+    roughness: 0.3,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  for (const pad of boostPads) {
+    const padMesh = new THREE.Mesh(boostGeo, boostMat);
+    padMesh.position.set(pad.x, pad.y + 0.09, pad.z);
+    padMesh.rotation.y = pad.heading;
+    worldGroup.add(padMesh);
+  }
+  disposableGeos.push(boostGeo);
+  disposableMats.push(boostMat);
 
   // Guardrail Ribbon Walls
   const railMat = new THREE.MeshStandardMaterial({
@@ -456,16 +530,16 @@ export function buildWorldEnvironment(
   disposableMats.push(poleMat, lampHeadMaterial);
 
   // Track-specific Instanced Environment Landmarks (keeps away from road corridor)
+  const isCity = track.def.theme === 'harbor' || track.def.theme === 'neon';
   const propCount = 96;
-  const propGeo =
-    track.def.theme === 'harbor'
-      ? new THREE.BoxGeometry(12, 42, 12)
-      : track.def.theme === 'canyon'
-        ? new THREE.CylinderGeometry(8, 15, 34, 7)
-        : new THREE.ConeGeometry(5.5, 22, 7);
+  const propGeo = isCity
+    ? new THREE.BoxGeometry(12, 42, 12)
+    : track.def.theme === 'canyon'
+      ? new THREE.CylinderGeometry(8, 15, 34, 7)
+      : new THREE.ConeGeometry(5.5, 22, 7);
 
   let towerTex: THREE.CanvasTexture | null = null;
-  if (track.def.theme === 'harbor') {
+  if (isCity) {
     towerTex = createTowerFacadeTexture();
     towerTex.anisotropy = options.maxAnisotropy;
     towerTex.repeat.set(1, 3);
@@ -475,8 +549,8 @@ export function buildWorldEnvironment(
   const propMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: towerTex,
-    roughness: track.def.theme === 'harbor' ? 0.38 : 0.88,
-    metalness: track.def.theme === 'harbor' ? 0.45 : 0.05,
+    roughness: isCity ? 0.38 : 0.88,
+    metalness: isCity ? 0.45 : 0.05,
   });
 
   const propInst = new THREE.InstancedMesh(propGeo, propMat, propCount);
@@ -484,7 +558,14 @@ export function buildWorldEnvironment(
   let placed = 0;
 
   // Deterministic pseudo-random generator per trackId
-  let seed = trackId === 'neo-harbor' ? 101 : trackId === 'redrock-canyon' ? 202 : 303;
+  let seed =
+    trackId === 'neo-harbor'
+      ? 101
+      : trackId === 'redrock-canyon'
+        ? 202
+        : trackId === 'neon-skyline'
+          ? 404
+          : 303;
   const rand = () => {
     seed = (seed * 1664525 + 1013904223) >>> 0;
     return seed / 4294967296;
@@ -511,8 +592,7 @@ export function buildWorldEnvironment(
     const sx = 0.65 + rand() * 0.9;
     const sy = 0.55 + rand() * 1.35;
     const sz = 0.65 + rand() * 0.9;
-    const baseH =
-      track.def.theme === 'harbor' ? 21 * sy : track.def.theme === 'canyon' ? 17 * sy : 11 * sy;
+    const baseH = isCity ? 21 * sy : track.def.theme === 'canyon' ? 17 * sy : 11 * sy;
 
     dummy.position.set(px, baseH - 0.5, pz);
     dummy.rotation.set(0, rand() * Math.PI * 2, 0);
@@ -520,7 +600,9 @@ export function buildWorldEnvironment(
     dummy.updateMatrix();
     propInst.setMatrixAt(placed, dummy.matrix);
 
-    if (track.def.theme === 'harbor') {
+    if (track.def.theme === 'neon') {
+      colorTmp.setHSL(0.74 + rand() * 0.14, 0.45, 0.2 + rand() * 0.16);
+    } else if (track.def.theme === 'harbor') {
       colorTmp.setHSL(0.58 + rand() * 0.06, 0.25, 0.18 + rand() * 0.16);
     } else if (track.def.theme === 'canyon') {
       colorTmp.setHSL(0.05 + rand() * 0.04, 0.52, 0.34 + rand() * 0.15);

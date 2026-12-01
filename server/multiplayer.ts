@@ -273,6 +273,25 @@ export function attachMultiplayerServer(httpServer: HttpServer): void {
         if (!room) return;
         room.status = 'lobby';
         broadcastToRoom(room, { type: 'room:state', room: serializeRoom(room) });
+        return;
+      }
+
+      if (type === 'room:chat') {
+        if (!client.roomCode) return;
+        const room = rooms.get(client.roomCode);
+        if (!room) return;
+        const rawText = typeof msg.text === 'string' ? msg.text.trim().slice(0, 140) : '';
+        if (!rawText) return;
+        broadcastToRoom(room, {
+          type: 'room:chat',
+          message: {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            senderId: user.id,
+            username: user.username,
+            text: rawText,
+            timestamp: Date.now(),
+          },
+        });
       }
     });
 
