@@ -1,10 +1,6 @@
 import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { CAR_SPECS, TRACKS } from '../shared/catalog.ts';
 import type {
   ActiveWeather,
@@ -116,7 +112,6 @@ const _dummyMatrix = new THREE.Matrix4();
 const _dummyVec = new THREE.Vector3();
 const _dummyQuat = new THREE.Quaternion();
 const _dummyScale = new THREE.Vector3();
-const _particleColor = new THREE.Color();
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -232,26 +227,7 @@ export default function RaceCanvas(props: RaceCanvasProps) {
 
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
 
-    // Subtle HDR selective bloom on GPU devices (skipped on software WebGL for smooth framerate)
-    let composer: EffectComposer | null = null;
-    let bloomPass: UnrealBloomPass | null = null;
-    if (!isSoftwareGl) {
-      const initW = container.clientWidth || window.innerWidth;
-      const initH = container.clientHeight || window.innerHeight;
-      composer = new EffectComposer(renderer);
-      composer.setSize(initW, initH);
-      composer.addPass(new RenderPass(scene, camera));
-      bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(Math.max(1, Math.floor(initW / 2)), Math.max(1, Math.floor(initH / 2))),
-        0.30,
-        0.35,
-        0.90
-      );
-      composer.addPass(bloomPass);
-      composer.addPass(new OutputPass());
-    }
-
-    // Pooled smoke / spark / wet-spray particle buffer (InstancedMesh, zero GC)
+    // Pooled smoke / spark particle buffer (InstancedMesh, zero GC)
     const PARTICLE_POOL = 96;
     const particleGeo = new THREE.DodecahedronGeometry(0.28, 0);
     const particleMat = new THREE.MeshBasicMaterial({
@@ -301,7 +277,7 @@ export default function RaceCanvas(props: RaceCanvasProps) {
       p.life = 0;
       p.maxLife = maxLife;
       p.scale = scale;
-      particleInst.setColorAt(pCursor, _particleColor.setHex(hex));
+      particleInst.setColorAt(pCursor, new THREE.Color(hex));
       if (particleInst.instanceColor) particleInst.instanceColor.needsUpdate = true;
     }
 
@@ -587,12 +563,6 @@ export default function RaceCanvas(props: RaceCanvasProps) {
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
-      if (composer) {
-        composer.setSize(w, h);
-      }
-      if (bloomPass) {
-        bloomPass.resolution.set(Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2)));
-      }
     };
     window.addEventListener('resize', onResize);
 
@@ -642,10 +612,8 @@ export default function RaceCanvas(props: RaceCanvasProps) {
         }
       });
 
-      rig.taillightMaterial.emissiveIntensity = braking ? 4.8 : 2.1;
-      rig.caliperMaterial.emissiveIntensity = braking && state.speedKmh > 35 ? 0.95 : 0.0;
+      rig.taillightMaterial.emissiveIntensity = braking ? 4.0 : 1.4;
       rig.headlightMaterial.emissiveIntensity = nightFactor > 0.25 ? 3.5 : 1.4;
-      rig.underglowMaterial.opacity = nightFactor > 0.3 ? 0.52 * nightFactor : 0.0;
       if (rig.headlightSpot) {
         rig.headlightSpot.intensity = nightFactor > 0.2 ? 42 * nightFactor : 0;
       }
@@ -903,8 +871,7 @@ export default function RaceCanvas(props: RaceCanvasProps) {
               }
             }
 
-            // Spawn tire smoke / drift particles + wet-road tire water spray
-            const isWetRoad = envInfo.activeWeather === 'rain' || envInfo.activeWeather === 'storm';
+            // Spawn tire smoke / drift particles
             if (playerState.drifting && Math.random() < 0.75) {
               const rx = Math.cos(playerState.heading) * 0.85;
               const rz = -Math.sin(playerState.heading) * 0.85;
@@ -919,7 +886,7 @@ export default function RaceCanvas(props: RaceCanvasProps) {
                 (Math.random() - 0.5) * 1.5,
                 0.7,
                 0.55,
-                isWetRoad ? 0x94a3b8 : 0xe2e8f0
+                envInfo.activeWeather === 'rain' ? 0x94a3b8 : 0xe2e8f0
               );
               spawnParticle(
                 playerState.x + bx - rx,
@@ -930,34 +897,7 @@ export default function RaceCanvas(props: RaceCanvasProps) {
                 (Math.random() - 0.5) * 1.5,
                 0.7,
                 0.55,
-                isWetRoad ? 0x94a3b8 : 0xe2e8f0
-              );
-            } else if (isWetRoad && playerState.speedKmh > 55 && Math.random() < 0.55) {
-              const rx = Math.cos(playerState.heading) * 0.88;
-              const rz = -Math.sin(playerState.heading) * 0.88;
-              const bx = Math.sin(playerState.heading) * 1.42;
-              const bz = Math.cos(playerState.heading) * 1.42;
-              spawnParticle(
-                playerState.x + bx + rx,
-                playerState.y + 0.14,
-                playerState.z + bz + rz,
-                Math.sin(playerState.heading) * 2.4 + (Math.random() - 0.5),
-                1.1 + Math.random() * 0.9,
-                Math.cos(playerState.heading) * 2.4 + (Math.random() - 0.5),
-                0.42,
-                0.32,
-                0xcbd5e1
-              );
-              spawnParticle(
-                playerState.x + bx - rx,
-                playerState.y + 0.14,
-                playerState.z + bz - rz,
-                Math.sin(playerState.heading) * 2.4 + (Math.random() - 0.5),
-                1.1 + Math.random() * 0.9,
-                Math.cos(playerState.heading) * 2.4 + (Math.random() - 0.5),
-                0.42,
-                0.32,
-                0xcbd5e1
+                envInfo.activeWeather === 'rain' ? 0x94a3b8 : 0xe2e8f0
               );
             }
           }
@@ -1251,11 +1191,7 @@ export default function RaceCanvas(props: RaceCanvasProps) {
         });
       }
 
-      if (composer) {
-        composer.render();
-      } else {
-        renderer.render(scene, camera);
-      }
+      renderer.render(scene, camera);
 
       if (isSoftwareGl) {
         afterDraw(() => tick());
@@ -1282,7 +1218,6 @@ export default function RaceCanvas(props: RaceCanvasProps) {
       particleGeo.dispose();
       particleMat.dispose();
       envTex.dispose();
-      composer?.dispose();
       renderer.dispose();
     };
   }, []);
