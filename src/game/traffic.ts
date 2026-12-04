@@ -3,7 +3,7 @@ import type { CarPhysicsState } from './physics.ts';
 import { type CompiledTrack, getTrackPointAtProgress } from './trackMath.ts';
 
 export type TrafficMode = 'traffic-one-way' | 'traffic-two-way';
-export type TrafficKind = 'sedan' | 'suv' | 'van';
+export type TrafficKind = 'sedan' | 'suv' | 'van' | 'truck';
 
 export interface TrafficCarState {
   id: string;
@@ -11,6 +11,7 @@ export interface TrafficCarState {
   color: string;
   t: number; // 0..1 normalized progress around loop
   laneOffset: number; // lateral offset meters (+ right, - left)
+  targetLaneOffset: number; // animated lane target for smooth highway merges
   direction: 1 | -1; // +1 forward along track, -1 oncoming
   speedMs: number;
   x: number;
@@ -24,15 +25,17 @@ export interface TrafficCarState {
 export interface TrafficStepEvents {
   hits: Array<{ x: number; y: number; z: number; intensity: number; isPlayer: boolean }>;
   nearMisses: number;
+  oncomingPasses: number;
+  pointsEarned: number;
 }
 
 const TRAFFIC_COLORS = [
   '#cbd5e1',
   '#475569',
-  '#f8fafc',
+  '#f1f5f9',
   '#1d4ed8',
   '#0f766e',
-  '#eab308',
+  '#d97706',
   '#991b1b',
   '#64748b',
 ];
@@ -54,7 +57,7 @@ function createSeededRng(seed: number): () => number {
 export function spawnTrafficFleet(
   track: CompiledTrack,
   mode: TrafficMode,
-  count = 20
+  count = 22
 ): TrafficCarState[] {
   const rng = createSeededRng(mode === 'traffic-two-way' ? 202602 : 202601);
   const usableHalf = Math.max(4.8, track.halfWidth - 1.9);
@@ -79,13 +82,22 @@ export function spawnTrafficFleet(
       mode === 'traffic-two-way' && laneIdx < 2 ? -1 : 1;
 
     const rollKind = rng();
-    const kind: TrafficKind = rollKind < 0.22 ? 'van' : rollKind < 0.56 ? 'suv' : 'sedan';
+    const kind: TrafficKind =
+      rollKind < 0.16
+        ? 'truck'
+        : rollKind < 0.34
+          ? 'van'
+          : rollKind < 0.64
+            ? 'suv'
+            : 'sedan';
     const baseSpeed =
-      kind === 'van'
-        ? 14.5 + rng() * 3.0
-        : kind === 'suv'
-          ? 17.0 + rng() * 4.0
-          : 19.0 + rng() * 5.5;
+      kind === 'truck'
+        ? 13.5 + rng() * 2.5
+        : kind === 'van'
+          ? 15.0 + rng() * 3.0
+          : kind === 'suv'
+            ? 17.5 + rng() * 4.0
+            : 19.5 + rng() * 5.5;
 
     const sample = getTrackPointAtProgress(track, t);
     const x = sample.x + sample.rx * laneOffset;
@@ -96,9 +108,10 @@ export function spawnTrafficFleet(
     fleet.push({
       id: `tfc-${i}`,
       kind,
-      color: TRAFFIC_COLORS[Math.floor(rng() * TRAFFIC_COLORS.length)],
+      color: kind === 'truck' ? (rng() > 0.5 ? '#e2e8f0' : '#334155') : TRAFFIC_COLORS[Math.floor(rng() * TRAFFIC_COLORS.length)],
       t,
       laneOffset,
+      targetLaneOffset: laneOffset,
       direction,
       speedMs: baseSpeed,
       x,
@@ -119,11 +132,14 @@ export function stepTrafficFleet(
   dt: number
 ): void {
   const totalLen = Math.max(100, track.totalLength);
+  const laneLerp = Math.min(1, 3.6 * dt);
   for (let i = 0; i < fleet.length; i++) {
     const car = fleet[i];
     if (car.hitCooldown > 0) {
       car.hitCooldown = Math.max(0, car.hitCooldown - dt);
     }
+
+    car.laneOffset += (car.targetLaneOffset - car.laneOffset) * laneLerp;
 
     const deltaT = (car.direction * car.speedMs * dt) / totalLen;
     car.t = (((car.t + deltaT) % 1) + 1) % 1;
@@ -140,11 +156,12 @@ export function resolveTrafficInteractions(
   racers: CarPhysicsState[],
   fleet: TrafficCarState[]
 ): TrafficStepEvents {
-  const events: TrafficStepEvents = { hits: [], nearMisses: 0 };
+  const events: TrafficStepEvents = { hits: [], nearMisses: 0, oncomingPasses: 0, pointsEarned: 0 };
 
   for (let i = 0; i < fleet.length; i++) {
     const tCar = fleet[i];
-    const hitRadius = tCar.kind === 'van' ? 3.15 : 2.75;
+    const hitRadius = tCar.kind === 'truck' ? 3.5 : tCar.kind === 'van' ? 3.15 : 2.75;
+    const nearMissRadius = tCar.kind === 'truck' ? 5.1 : 4.55;
 
     for (let j = 0; j < racers.length; j++) {
       const racer = racers[j];
@@ -166,7 +183,6 @@ export function resolveTrafficInteractions(
           tCar.hitCooldown = 0.75;
           tCar.nearMissAwarded = true;
 
-          // Traffic car forward velocity
           const tvx = -Math.sin(tCar.heading) * tCar.speedMs;
           const tvz = -Math.cos(tCar.heading) * tCar.speedMs;
           const rvx = racer.vx - tvx;
@@ -192,13 +208,18 @@ export function resolveTrafficInteractions(
           });
         }
       } else if (racer.isPlayer && !racer.finished) {
-        // Near-miss bonus when slicing past traffic at speed without hitting it
-        if (!tCar.nearMissAwarded && dist < 4.5 && racer.speedKmh >= 85 && tCar.hitCooldown <= 0) {
+        // Near-miss bonus when slicing past highway traffic at speed without hitting it
+        if (!tCar.nearMissAwarded && dist < nearMissRadius && racer.speedKmh >= 85 && tCar.hitCooldown <= 0) {
           tCar.nearMissAwarded = true;
-          racer.driftComboScore += 150;
-          racer.totalDriftScore += 150;
-          racer.nitro = Math.min(100, racer.nitro + 6);
+          const isOncoming = tCar.direction === -1;
+          const bonusPts = isOncoming ? 250 : 150;
+          const bonusNitro = isOncoming ? 9 : 6;
+          racer.driftComboScore += bonusPts;
+          racer.totalDriftScore += bonusPts;
+          racer.nitro = Math.min(100, racer.nitro + bonusNitro);
           events.nearMisses += 1;
+          if (isOncoming) events.oncomingPasses += 1;
+          events.pointsEarned += bonusPts;
         } else if (tCar.nearMissAwarded && dist > 15) {
           tCar.nearMissAwarded = false;
         }
@@ -226,9 +247,9 @@ export function nudgeTrafficFromHorn(
     const dx = tCar.x - player.x;
     const dz = tCar.z - player.z;
     const fwdDist = dx * fx + dz * fz;
-    if (fwdDist > 2.0 && fwdDist < 26.0) {
-      const latPush = tCar.laneOffset >= 0 ? 1.1 : -1.1;
-      tCar.laneOffset = Math.max(-maxLane, Math.min(maxLane, tCar.laneOffset + latPush));
+    if (fwdDist > 2.0 && fwdDist < 34.0) {
+      const latPush = tCar.laneOffset >= 0 ? 1.85 : -1.85;
+      tCar.targetLaneOffset = Math.max(-maxLane, Math.min(maxLane, tCar.targetLaneOffset + latPush));
       nudged++;
     }
   }

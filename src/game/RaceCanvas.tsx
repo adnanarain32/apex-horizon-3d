@@ -74,7 +74,9 @@ export interface DiscreteHudSnapshot {
   cameraMode: CameraMode;
   topSpeedKmh: number;
   nearMissCount: number;
+  nearMissCombo: number;
   nearMissBurstAt: number;
+  trafficBonusLabel: string | null;
   slipstreamPct: number;
   boostPadBurstAt: number;
   rivalsMinimap: Array<{ id: string; x: number; z: number; isPlayer: boolean }>;
@@ -112,6 +114,7 @@ const _dummyMatrix = new THREE.Matrix4();
 const _dummyVec = new THREE.Vector3();
 const _dummyQuat = new THREE.Quaternion();
 const _dummyScale = new THREE.Vector3();
+const _particleColor = new THREE.Color();
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -197,10 +200,11 @@ export default function RaceCanvas(props: RaceCanvasProps) {
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
       powerPreference: 'high-performance',
+      preserveDrawingBuffer: isSoftwareGl,
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.12;
+    renderer.toneMappingExposure = 1.04;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -227,7 +231,7 @@ export default function RaceCanvas(props: RaceCanvasProps) {
 
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
 
-    // Pooled smoke / spark particle buffer (InstancedMesh, zero GC)
+    // Pooled smoke / spark / wet-spray particle buffer (InstancedMesh, zero GC)
     const PARTICLE_POOL = 96;
     const particleGeo = new THREE.DodecahedronGeometry(0.28, 0);
     const particleMat = new THREE.MeshBasicMaterial({
@@ -277,7 +281,7 @@ export default function RaceCanvas(props: RaceCanvasProps) {
       p.life = 0;
       p.maxLife = maxLife;
       p.scale = scale;
-      particleInst.setColorAt(pCursor, new THREE.Color(hex));
+      particleInst.setColorAt(pCursor, _particleColor.setHex(hex));
       if (particleInst.instanceColor) particleInst.instanceColor.needsUpdate = true;
     }
 
@@ -311,12 +315,18 @@ export default function RaceCanvas(props: RaceCanvasProps) {
     >();
 
     let cameraMode: CameraMode = 'chase';
-    const camPos = new THREE.Vector3(0, 5, 12);
-    const camLook = new THREE.Vector3(0, 1, 0);
+    const camPos = new THREE.Vector3(0, 3, 12);
+    const camLook = new THREE.Vector3(0, 0.8, 0);
+    let snapShowcaseCam = true;
+    let prevScenePhase = propsRef.current.scenePhase;
     let trauma = 0;
     let hitstopTimer = 0;
     let nearMissCount = 0;
+    let nearMissCombo = 0;
+    let nearMissComboTimer = 0;
     let nearMissBurstAt = 0;
+    let trafficBonusLabel: string | null = null;
+    let headlightFlashTimer = 0;
     let boostPadBurstAt = 0;
     let slipstreamFactor = 0;
     let showcaseOrbitAngle = 0.6;
@@ -437,10 +447,15 @@ export default function RaceCanvas(props: RaceCanvasProps) {
       hitstopTimer = 0;
       trauma = 0;
       nearMissCount = 0;
+      nearMissCombo = 0;
+      nearMissComboTimer = 0;
       nearMissBurstAt = 0;
+      trafficBonusLabel = null;
+      headlightFlashTimer = 0;
       boostPadBurstAt = 0;
       slipstreamFactor = 0;
       boostCooldowns.clear();
+      snapShowcaseCam = true;
     }
 
     initCarsForCurrentTrack();
@@ -493,6 +508,7 @@ export default function RaceCanvas(props: RaceCanvasProps) {
       },
       triggerHorn: () => {
         audio.playHorn();
+        headlightFlashTimer = 0.28;
         if (playerState && trafficStates.length > 0) {
           nudgeTrafficFromHorn(playerState, trafficStates, compiledTrack);
         }
@@ -592,7 +608,13 @@ export default function RaceCanvas(props: RaceCanvasProps) {
       frameId = window.setTimeout(poll, 5);
     }
 
-    function syncVisualCar(rig: CarVisualRig, state: CarPhysicsState, braking: boolean, nightFactor: number) {
+    function syncVisualCar(
+      rig: CarVisualRig,
+      state: CarPhysicsState,
+      braking: boolean,
+      nightFactor: number,
+      flashActive = false
+    ) {
       rig.root.position.set(state.x, state.y, state.z);
       rig.root.rotation.y = state.heading;
       rig.chassisGroup.rotation.x = state.pitchRad;
@@ -612,10 +634,12 @@ export default function RaceCanvas(props: RaceCanvasProps) {
         }
       });
 
-      rig.taillightMaterial.emissiveIntensity = braking ? 4.0 : 1.4;
-      rig.headlightMaterial.emissiveIntensity = nightFactor > 0.25 ? 3.5 : 1.4;
+      rig.taillightMaterial.emissiveIntensity = braking ? 4.8 : 2.1;
+      rig.caliperMaterial.emissiveIntensity = braking && state.speedKmh > 35 ? 0.95 : 0.0;
+      rig.headlightMaterial.emissiveIntensity = flashActive ? 5.6 : nightFactor > 0.25 ? 3.5 : 1.4;
+      rig.underglowMaterial.opacity = nightFactor > 0.3 ? 0.52 * nightFactor : 0.0;
       if (rig.headlightSpot) {
-        rig.headlightSpot.intensity = nightFactor > 0.2 ? 42 * nightFactor : 0;
+        rig.headlightSpot.intensity = flashActive ? 88 : nightFactor > 0.2 ? 42 * nightFactor : 0;
       }
     }
 
@@ -636,7 +660,7 @@ export default function RaceCanvas(props: RaceCanvasProps) {
       }
       if (refs.rpmArc) {
         const rpmRatio = Math.max(0, Math.min(1, (state.rpm - 1000) / 7400));
-        const maxLen = 282;
+        const maxLen = 256;
         refs.rpmArc.style.strokeDashoffset = String((maxLen * (1 - rpmRatio)).toFixed(1));
       }
       if (refs.nitroBar) {
@@ -662,6 +686,14 @@ export default function RaceCanvas(props: RaceCanvasProps) {
         cameraPos: camera.position,
         dt,
       });
+      scene.environmentIntensity = 0.22 + (1 - envInfo.nightFactor) * 0.78;
+
+      if (p.scenePhase !== prevScenePhase) {
+        if (p.scenePhase === 'title' || p.scenePhase === 'garage') {
+          snapShowcaseCam = true;
+        }
+        prevScenePhase = p.scenePhase;
+      }
 
       if (p.scenePhase === 'title' || p.scenePhase === 'garage') {
         audio.updateDrivingLoops({
@@ -674,25 +706,38 @@ export default function RaceCanvas(props: RaceCanvasProps) {
         });
 
         if (!isDraggingShowcase) {
-          showcaseOrbitAngle += frameTime * (p.scenePhase === 'garage' ? 0.35 : 0.18);
+          showcaseOrbitAngle += frameTime * (p.scenePhase === 'garage' ? 0.32 : 0.16);
         }
-        const radius = p.scenePhase === 'garage' ? 6.2 : 9.4;
-        const height = p.scenePhase === 'garage' ? 2.1 : 2.6;
-        const targetX = playerState.x + Math.sin(showcaseOrbitAngle) * radius;
-        const targetZ = playerState.z + Math.cos(showcaseOrbitAngle) * radius;
-        const damp = 1 - Math.exp(-5 * dt);
-        camPos.lerp(_camDesiredPos.set(targetX, playerState.y + height, targetZ), damp);
-        camLook.lerp(
-          _camDesiredLook.set(
-            playerState.x + (p.scenePhase === 'garage' ? 1.15 : 0),
-            playerState.y + (p.scenePhase === 'garage' ? 0.85 : 0.1),
-            playerState.z
-          ),
-          damp
+        const isGarage = p.scenePhase === 'garage';
+        const radius = isGarage ? 5.6 : 7.4;
+        const height = isGarage ? 1.65 : 2.1;
+        const orbitSin = Math.sin(showcaseOrbitAngle);
+        const orbitCos = Math.cos(showcaseOrbitAngle);
+        const targetX = playerState.x + orbitSin * radius;
+        const targetZ = playerState.z + orbitCos * radius;
+        // Camera right vector = cross(forward_xz, up) = (orbitCos, 0, -orbitSin)
+        const lateralShift = isGarage ? 1.15 : 0;
+        _camDesiredPos.set(targetX, playerState.y + height, targetZ);
+        _camDesiredLook.set(
+          playerState.x + orbitCos * lateralShift,
+          playerState.y + (isGarage ? 0.58 : 0.65),
+          playerState.z - orbitSin * lateralShift
         );
+
+        const targetFov = isGarage ? 48 : 54;
+        if (snapShowcaseCam) {
+          camPos.copy(_camDesiredPos);
+          camLook.copy(_camDesiredLook);
+          camera.fov = targetFov;
+          snapShowcaseCam = false;
+        } else {
+          const damp = 1 - Math.exp(-6 * dt);
+          camPos.lerp(_camDesiredPos, damp);
+          camLook.lerp(_camDesiredLook, damp);
+          camera.fov += (targetFov - camera.fov) * damp;
+        }
         camera.position.copy(camPos);
         camera.lookAt(camLook);
-        camera.fov += (55 - camera.fov) * damp;
         camera.updateProjectionMatrix();
 
         syncVisualCar(playerRig, playerState, false, Math.max(0.45, envInfo.nightFactor));
@@ -845,11 +890,20 @@ export default function RaceCanvas(props: RaceCanvasProps) {
                 const tEvents = resolveTrafficInteractions(allCars, trafficStates);
                 if (tEvents.nearMisses > 0) {
                   nearMissCount += tEvents.nearMisses;
+                  nearMissCombo += tEvents.nearMisses;
+                  nearMissComboTimer = 4.5;
                   nearMissBurstAt = now;
+                  trafficBonusLabel =
+                    tEvents.oncomingPasses > 0
+                      ? `ONCOMING PASS x${nearMissCombo} · +${tEvents.pointsEarned}`
+                      : `NEAR MISS x${nearMissCombo} · +${tEvents.pointsEarned}`;
                   audio.playLapChime(false);
                 }
                 for (const hit of tEvents.hits) {
                   if (hit.isPlayer) {
+                    nearMissCombo = 0;
+                    nearMissComboTimer = 0;
+                    trafficBonusLabel = null;
                     trauma = Math.min(1, trauma + hit.intensity * 0.85);
                     if (hit.intensity > 0.5) hitstopTimer = 0.045;
                     audio.playImpact(hit.intensity);
@@ -871,7 +925,16 @@ export default function RaceCanvas(props: RaceCanvasProps) {
               }
             }
 
-            // Spawn tire smoke / drift particles
+            if (nearMissComboTimer > 0) {
+              nearMissComboTimer -= frameTime;
+              if (nearMissComboTimer <= 0) {
+                nearMissCombo = 0;
+                trafficBonusLabel = null;
+              }
+            }
+
+            // Spawn tire smoke / drift particles + wet-road tire water spray
+            const isWetRoad = envInfo.activeWeather === 'rain' || envInfo.activeWeather === 'storm';
             if (playerState.drifting && Math.random() < 0.75) {
               const rx = Math.cos(playerState.heading) * 0.85;
               const rz = -Math.sin(playerState.heading) * 0.85;
@@ -886,7 +949,7 @@ export default function RaceCanvas(props: RaceCanvasProps) {
                 (Math.random() - 0.5) * 1.5,
                 0.7,
                 0.55,
-                envInfo.activeWeather === 'rain' ? 0x94a3b8 : 0xe2e8f0
+                isWetRoad ? 0x94a3b8 : 0xe2e8f0
               );
               spawnParticle(
                 playerState.x + bx - rx,
@@ -897,7 +960,34 @@ export default function RaceCanvas(props: RaceCanvasProps) {
                 (Math.random() - 0.5) * 1.5,
                 0.7,
                 0.55,
-                envInfo.activeWeather === 'rain' ? 0x94a3b8 : 0xe2e8f0
+                isWetRoad ? 0x94a3b8 : 0xe2e8f0
+              );
+            } else if (isWetRoad && playerState.speedKmh > 55 && Math.random() < 0.55) {
+              const rx = Math.cos(playerState.heading) * 0.88;
+              const rz = -Math.sin(playerState.heading) * 0.88;
+              const bx = Math.sin(playerState.heading) * 1.42;
+              const bz = Math.cos(playerState.heading) * 1.42;
+              spawnParticle(
+                playerState.x + bx + rx,
+                playerState.y + 0.14,
+                playerState.z + bz + rz,
+                Math.sin(playerState.heading) * 2.4 + (Math.random() - 0.5),
+                1.1 + Math.random() * 0.9,
+                Math.cos(playerState.heading) * 2.4 + (Math.random() - 0.5),
+                0.42,
+                0.32,
+                0xcbd5e1
+              );
+              spawnParticle(
+                playerState.x + bx - rx,
+                playerState.y + 0.14,
+                playerState.z + bz - rz,
+                Math.sin(playerState.heading) * 2.4 + (Math.random() - 0.5),
+                1.1 + Math.random() * 0.9,
+                Math.cos(playerState.heading) * 2.4 + (Math.random() - 0.5),
+                0.42,
+                0.32,
+                0xcbd5e1
               );
             }
           }
@@ -911,7 +1001,16 @@ export default function RaceCanvas(props: RaceCanvasProps) {
             nitroActive: playerState.nitroActive,
           });
 
-          syncVisualCar(playerRig, playerState, playerInput.brake > 0.1, envInfo.nightFactor);
+          if (headlightFlashTimer > 0) {
+            headlightFlashTimer = Math.max(0, headlightFlashTimer - dt);
+          }
+          syncVisualCar(
+            playerRig,
+            playerState,
+            playerInput.brake > 0.1,
+            envInfo.nightFactor,
+            headlightFlashTimer > 0
+          );
           for (let i = 0; i < aiStates.length; i++) {
             syncVisualCar(aiRigs[i], aiStates[i], false, envInfo.nightFactor);
           }
@@ -1089,25 +1188,27 @@ export default function RaceCanvas(props: RaceCanvasProps) {
           camDirX /= dirLen;
           camDirZ /= dirLen;
         }
-        const camDamp = 1 - Math.exp(-10.5 * dt);
+        const camDamp = 1 - Math.exp(-16.0 * dt);
 
         if (cameraMode === 'hood') {
-          _camDesiredPos.set(playerState.x + fx * 0.4, playerState.y + 1.38, playerState.z + fz * 0.4);
-          _camDesiredLook.set(playerState.x + fx * 22, playerState.y + 1.0, playerState.z + fz * 22);
-          camPos.lerp(_camDesiredPos, 1 - Math.exp(-22 * dt));
-          camLook.lerp(_camDesiredLook, 1 - Math.exp(-22 * dt));
+          _camDesiredPos.set(playerState.x + fx * 0.48, playerState.y + 1.24, playerState.z + fz * 0.48);
+          _camDesiredLook.set(playerState.x + fx * 24, playerState.y + 0.96, playerState.z + fz * 24);
+          camPos.lerp(_camDesiredPos, 1 - Math.exp(-24 * dt));
+          camLook.lerp(_camDesiredLook, 1 - Math.exp(-24 * dt));
         } else {
-          const distBack = cameraMode === 'far' ? 11.2 : 7.8;
-          const heightUp = cameraMode === 'far' ? 4.2 : 2.95;
+          // CarX Highway Racing tight low-slung chase camera (+ crisp far cam option)
+          const distBack =
+            cameraMode === 'far' ? 8.2 : 4.95 + (playerState.nitroActive ? 0.35 : 0);
+          const heightUp = cameraMode === 'far' ? 2.85 : 1.72;
           _camDesiredPos.set(
             playerState.x - camDirX * distBack,
             playerState.y + heightUp,
             playerState.z - camDirZ * distBack
           );
           _camDesiredLook.set(
-            playerState.x + camDirX * 8.5,
-            playerState.y + 1.05,
-            playerState.z + camDirZ * 8.5
+            playerState.x + camDirX * 11.0,
+            playerState.y + 0.96,
+            playerState.z + camDirZ * 11.0
           );
           camPos.lerp(_camDesiredPos, camDamp);
           camLook.lerp(_camDesiredLook, camDamp);
@@ -1124,9 +1225,9 @@ export default function RaceCanvas(props: RaceCanvasProps) {
         camera.lookAt(camLook);
 
         const targetFov =
-          60 +
-          Math.min(16, (playerState.speedKmh / 240) * 14) +
-          (playerState.nitroActive ? 5 : 0);
+          54 +
+          Math.min(9, (playerState.speedKmh / 240) * 9) +
+          (playerState.nitroActive ? 3.5 : 0);
         camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-6 * dt));
         camera.updateProjectionMatrix();
 
@@ -1173,7 +1274,9 @@ export default function RaceCanvas(props: RaceCanvasProps) {
             cameraMode,
             topSpeedKmh: Math.round(playerState.topSpeedReachedKmh),
             nearMissCount,
+            nearMissCombo,
             nearMissBurstAt,
+            trafficBonusLabel,
             slipstreamPct: Math.round(slipstreamFactor * 100),
             boostPadBurstAt,
             rivalsMinimap,

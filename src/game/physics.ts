@@ -107,8 +107,8 @@ export function computeCarPerformance(
   const maxSpeedMs = topSpeedKmh / 3.6;
   const accel = spec.baseStats.accel + (u.engine - 1) * 1.4 + (u.turbo - 1) * 2.2;
   const handlingScore = Math.min(100, spec.baseStats.handling + (u.tires - 1) * 3.5 + (u.suspension - 1) * 3 + aeroBonus * 0.6);
-  const lateralGrip = 9.8 + (handlingScore / 100) * 5.2;
-  const steerResponse = 2.75 + (u.suspension - 1) * 0.14 + aeroBonus * 0.015;
+  const lateralGrip = 10.6 + (handlingScore / 100) * 5.4;
+  const steerResponse = 2.85 + (u.suspension - 1) * 0.14 + aeroBonus * 0.015;
   const braking = spec.baseStats.braking + (u.brakes - 1) * 3.4;
   const driftControl = Math.min(100, spec.baseStats.driftControl + (u.suspension - 1) * 2.5);
   const nitroMultiplier = spec.baseStats.nitroPower + (u.nitrous - 1) * 0.045;
@@ -400,12 +400,12 @@ export function stepCarPhysics(
   const highSpeedDamp = 1.0 - speedNorm * 0.28;
   const reverseSign = vForward < -0.2 ? -1 : 1;
 
-  // Smooth steering ramp prevents binary keyboard snap while keeping turn-in crisp
-  const steerSlew = Math.abs(input.steer) > Math.abs(state.steerInputSmooth) ? 13.5 : 17.0;
+  // Smooth yet immediate steering ramp for crisp highway lane-changes at high speed
+  const steerSlew = Math.abs(input.steer) > Math.abs(state.steerInputSmooth) ? 18.0 : 22.0;
   state.steerInputSmooth += (input.steer - state.steerInputSmooth) * Math.min(1, steerSlew * dt);
 
   const targetSteerAngle = state.steerInputSmooth * 0.46;
-  state.steerAngle += (targetSteerAngle - state.steerAngle) * Math.min(1, 16 * dt);
+  state.steerAngle += (targetSteerAngle - state.steerAngle) * Math.min(1, 18 * dt);
 
   // Counter-steering against active lateral slide stabilizes drift angle cleanly
   const isCounterSteering =
@@ -422,7 +422,7 @@ export function stepCarPhysics(
     driftSteerBoost *
     reverseSign;
 
-  const yawTrackRate = isCounterSteering ? 20 : 14.5;
+  const yawTrackRate = isCounterSteering ? 22 : 17.5;
   state.yawRate += (targetYawRate - state.yawRate) * Math.min(1, yawTrackRate * dt);
   state.heading += state.yawRate * dt;
 

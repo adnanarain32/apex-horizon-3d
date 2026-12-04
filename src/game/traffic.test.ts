@@ -4,6 +4,7 @@ import { CAR_SPECS, TRACKS } from '../shared/catalog.ts';
 import { createCarState } from './physics.ts';
 import { compileTrack } from './trackMath.ts';
 import {
+  nudgeTrafficFromHorn,
   resolveTrafficInteractions,
   spawnTrafficFleet,
   stepTrafficFleet,
@@ -14,6 +15,7 @@ describe('traffic simulation', () => {
     const track = compileTrack(TRACKS['neo-harbor']);
     const fleet = spawnTrafficFleet(track, 'traffic-one-way', 20);
     assert.equal(fleet.length, 20);
+    assert.ok(fleet.some((c) => c.kind === 'truck'), 'Highway traffic should include box trucks');
     for (const car of fleet) {
       assert.equal(car.direction, 1);
       assert.ok(car.t >= 0.04 && car.t <= 0.94, `Traffic spawned too close to start grid: t=${car.t}`);
@@ -62,6 +64,46 @@ describe('traffic simulation', () => {
     const events = resolveTrafficInteractions([player], fleet);
     assert.equal(events.hits.length, 0);
     assert.equal(events.nearMisses, 1);
+    assert.equal(events.oncomingPasses, 0);
     assert.equal(player.totalDriftScore, 150);
+  });
+
+  it('awards oncoming pass bonus and smooth horn lane-change target', () => {
+    const track = compileTrack(TRACKS['neo-harbor']);
+    const custom = structuredClone(CAR_SPECS['apex-gtr'].defaultCustomization);
+    const player = createCarState({
+      id: 'player',
+      name: 'You',
+      isPlayer: true,
+      carId: 'apex-gtr',
+      customization: custom,
+      track,
+      gridSlot: 0,
+    });
+    const fleet = spawnTrafficFleet(track, 'traffic-two-way', 12);
+    const oncomingCar = fleet.find((c) => c.direction === -1)!;
+    player.x = oncomingCar.x + 3.6;
+    player.y = oncomingCar.y;
+    player.z = oncomingCar.z;
+    player.speedKmh = 150;
+
+    const events = resolveTrafficInteractions([player], fleet);
+    assert.equal(events.nearMisses, 1);
+    assert.equal(events.oncomingPasses, 1);
+    assert.equal(events.pointsEarned, 250);
+
+    // Test smooth horn nudge
+    const fwdCar = fleet.find((c) => c.direction === 1)!;
+    const prevTarget = fwdCar.targetLaneOffset;
+    player.x = fwdCar.x - (-Math.sin(fwdCar.heading)) * 12;
+    player.z = fwdCar.z - (-Math.cos(fwdCar.heading)) * 12;
+    player.y = fwdCar.y;
+    player.heading = fwdCar.heading;
+    const nudged = nudgeTrafficFromHorn(player, fleet, track);
+    assert.ok(nudged >= 1);
+    assert.notEqual(fwdCar.targetLaneOffset, prevTarget);
+    const prevActual = fwdCar.laneOffset;
+    stepTrafficFleet(fleet, track, 0.2);
+    assert.notEqual(fwdCar.laneOffset, prevActual);
   });
 });

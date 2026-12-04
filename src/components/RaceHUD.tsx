@@ -443,20 +443,34 @@ export default function RaceHUD({
             )}
             {isTrafficMode(mode) && (
               <div
-                className={`bg-[#090d16]/80 rounded-xl px-3 py-1.5 sm:px-3.5 sm:py-2 border transition-colors ${
+                className={`bg-[#090d16]/88 rounded-xl px-3 py-1.5 sm:px-3.5 sm:py-2 border transition-colors ${
                   snapshot.nearMissBurstAt > 0 && performance.now() - snapshot.nearMissBurstAt < 1800
-                    ? 'border-amber-400/70 text-amber-300'
+                    ? 'border-amber-400 text-amber-300 shadow-lg shadow-amber-500/15'
                     : 'border-white/12 text-slate-200'
                 }`}
               >
-                <div className="text-[10px] sm:text-[11px] text-amber-300 font-medium">
-                  {mode === 'traffic-two-way' ? '2-WAY TRAFFIC' : '1-WAY TRAFFIC'}
+                <div className="flex items-center gap-2 text-[10px] sm:text-[11px] text-amber-300 font-semibold">
+                  <span>{mode === 'traffic-two-way' ? '2-WAY HIGHWAY' : '1-WAY HIGHWAY'}</span>
+                  {snapshot.nearMissCombo > 1 && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono-num">
+                      x{snapshot.nearMissCombo}
+                    </span>
+                  )}
                 </div>
-                <div className="font-mono-num text-sm sm:text-base font-bold">
+                <div className="font-mono-num text-sm sm:text-base font-bold text-white">
                   Near Miss: {snapshot.nearMissCount}
                 </div>
               </div>
             )}
+            {snapshot.trafficBonusLabel &&
+              snapshot.nearMissBurstAt > 0 &&
+              performance.now() - snapshot.nearMissBurstAt < 2100 && (
+                <div className="bg-[#090d16]/92 border border-amber-400/80 rounded-xl px-3.5 py-1.5 text-amber-300 shadow-lg">
+                  <span className="font-display text-xs sm:text-sm font-bold tracking-wide">
+                    {snapshot.trafficBonusLabel}
+                  </span>
+                </div>
+              )}
             {snapshot.slipstreamPct >= 15 && (
               <div className="bg-[#090d16]/85 border border-sky-400/50 rounded-xl px-3 py-1.5 text-sky-300 flex items-center gap-1.5">
                 <Zap className="w-3.5 h-3.5 text-sky-400" />
@@ -639,14 +653,14 @@ export default function RaceHUD({
             {/* Background gauge ring */}
             <circle
               cx="80"
-              cy="80"
-              r="64"
+              cy="68"
+              r="58"
               fill="none"
               stroke="rgba(255,255,255,0.08)"
               strokeWidth="10"
-              strokeDasharray="282 400"
+              strokeDasharray="256 400"
               strokeDashoffset="0"
-              transform="rotate(140 80 80)"
+              transform="rotate(140 80 68)"
               strokeLinecap="round"
             />
             {/* Animated RPM Arc */}
@@ -654,26 +668,26 @@ export default function RaceHUD({
               ref={(el) => {
                 hudRefs.current.rpmArc = el;
               }}
-              d="M 80 16 A 64 64 0 1 1 79.9 16"
+              d="M 80 10 A 58 58 0 1 1 79.9 10"
               fill="none"
               stroke="#06b6d4"
               strokeWidth="10"
-              strokeDasharray="282 400"
-              strokeDashoffset="282"
-              transform="rotate(140 80 80)"
+              strokeDasharray="256 400"
+              strokeDashoffset="256"
+              transform="rotate(140 80 68)"
               strokeLinecap="round"
             />
             {/* Redline accent zone */}
             <circle
               cx="80"
-              cy="80"
-              r="64"
+              cy="68"
+              r="58"
               fill="none"
               stroke="rgba(239, 68, 68, 0.45)"
               strokeWidth="10"
-              strokeDasharray="48 400"
-              strokeDashoffset="-234"
-              transform="rotate(140 80 80)"
+              strokeDasharray="44 400"
+              strokeDashoffset="-212"
+              transform="rotate(140 80 68)"
               strokeLinecap="round"
             />
             {/* Animated Speedometer Needle */}
@@ -681,20 +695,20 @@ export default function RaceHUD({
               ref={(el) => {
                 hudRefs.current.needleGroup = el;
               }}
-              style={{ transformOrigin: '80px 80px', transform: 'rotate(-128deg)' }}
+              style={{ transformOrigin: '80px 68px', transform: 'rotate(-128deg)' }}
             >
-              <polygon points="78,80 80,24 82,80" fill="#f59e0b" />
-              <circle cx="80" cy="80" r="7" fill="#f8fafc" />
+              <polygon points="78,68 80,18 82,68" fill="#f59e0b" />
+              <circle cx="80" cy="68" r="6" fill="#f8fafc" />
             </g>
           </svg>
 
           {/* Digital Speed & Gear Readout */}
-          <div className="absolute inset-0 flex flex-col items-center justify-end pb-3 sm:pb-4">
+          <div className="absolute inset-0 flex flex-col items-center justify-end pb-1.5 sm:pb-2">
             <span
               ref={(el) => {
                 hudRefs.current.speedText = el;
               }}
-              className="font-mono-num text-2xl sm:text-3xl font-bold text-white leading-none"
+              className="font-mono-num text-3xl sm:text-4xl font-extrabold tracking-tight text-white leading-none"
             >
               0
             </span>
@@ -723,12 +737,12 @@ export default function RaceHUD({
               <span>NITRO</span>
               <span className="hidden sm:inline">SHIFT</span>
             </div>
-            <div className="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden">
+            <div className="w-full h-2.5 bg-slate-800 rounded-full overflow-hidden shadow-inner">
               <div
                 ref={(el) => {
                   hudRefs.current.nitroBar = el;
                 }}
-                className="h-full bg-cyan-400 origin-left"
+                className="h-full bg-gradient-to-r from-cyan-400 to-sky-300 origin-left shadow-[0_0_8px_rgba(34,211,238,0.65)]"
                 style={{ transform: 'scaleX(1)' }}
               />
             </div>
